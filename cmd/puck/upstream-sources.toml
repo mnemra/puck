@@ -1,0 +1,136 @@
+# `puck upstream docs` — the compiled list of doc sets to fetch and cache (#3336 R12).
+# Seeded once (2026-09-19) from the config file for the old, now-retired
+# `scripts/doc-cache-refresh` (a separate repository, external to this one — F7 forbids naming
+# it by path here).
+#
+# THIS FILE IS CONFIG. The MANIFEST.json files next to each cache are STATE. Hand-edit this;
+# never hand-edit a manifest — `puck upstream docs` generates those from what it actually
+# fetched.
+#
+# ⛔ THIS FILE IS COMPILED INTO THE BINARY (`include_str!`). Editing it has no effect on a
+# running `puck` until `just package` -> `just deploy` -> `just activate` -> a restart (see
+# CLAUDE.md's deploy chain). `--sources <path>` overrides it for a `--check` run only (R12) — a
+# runtime sources list can never drive a writing run.
+#
+# ⛔ THE EGRESS ALLOWLIST LIVES IN CODE, NOT HERE (R16). Every URL below already starts with one
+# of the three compiled prefixes (`https://platform.claude.com/`, `https://code.claude.com/docs/`,
+# `https://raw.githubusercontent.com/anthropics/claude-code/`); adding a URL under a fourth
+# prefix here does nothing but fail with `url-not-allowed` at run time. Widening the allowlist
+# is a source-code change, not an edit here.
+#
+# TO ADD A DOC: add its slug to a `docs` list, or a {url, file} row to a `urls` list, then run
+#   puck upstream docs
+# (or `puck upstream docs --check` first, to see what would change without writing).
+#
+# TO FIND WHAT WE ARE MISSING: `puck upstream docs --index claude-code` diffs the upstream index
+# against the `docs` list below and prints what is published but untracked.
+
+# ── Model + pricing ────────────────────────────────────────────────────────────────────────
+# Small, volatile, and it drives real numbers: the /dispatch cost-reference table and the
+# <model> tier blocks in team profiles. Diffed for deltas rather than read whole.
+[[set]]
+name    = "model-pricing"
+purpose = "drives the /dispatch cost-reference table and team <model> tiers"
+
+  [[set.urls]]
+  url  = "https://platform.claude.com/llms.txt"
+  file = "platform-llms.txt"
+
+  [[set.urls]]
+  url  = "https://platform.claude.com/docs/en/about-claude/pricing.md"
+  file = "pricing.md"
+
+  [[set.urls]]
+  url  = "https://platform.claude.com/docs/en/models/overview.md"
+  file = "models-overview.md"
+
+# ── Claude Code ────────────────────────────────────────────────────────────────────────────
+# The harness we build ON. Cached verbatim so we reason against a pinned copy rather than
+# against whatever shipped this morning. Peter, 2026-08-08: "claude is changing fairly rapidly."
+#
+# ⛔ `index` below is the ONLY llms.txt that covers Claude Code. platform.claude.com/llms.txt
+# indexes the platform/API docs, and docs.claude.com/llms.txt 301-redirects to it — searching
+# either returns a clean, convincing absence. Verified 2026-08-08.
+#
+# Canonical host is code.claude.com. docs.claude.com/en/docs/claude-code/*.md 301-redirects
+# here with byte-identical bodies; track the canonical URL so a redirect change is visible.
+[[set]]
+name    = "claude-code"
+purpose = "the harness we build on; pinned copy for reasoning against"
+index   = "https://code.claude.com/docs/llms.txt"
+prefix  = "https://code.claude.com/docs/en/"
+suffix  = ".md"
+
+# Slug -> URL is prefix + slug + suffix. Slug -> filename replaces "/" with "-".
+docs = [
+  # plugin surface — the reason this set exists
+  "plugins/overview",
+  "plugins/manifest-reference",
+  "plugins/create-marketplace",
+  "plugins/dependencies",
+  "plugins/cli-hints",
+  "plugins/relevance",
+  "plugins/install",
+  "plugins/components",
+  "plugins/loading",
+  "plugins/cli-reference",
+  "plugins/marketplace-reference",
+  "plugins/security",
+  # the component types a plugin packages — a plugin is these, bundled
+  "skills",
+  "sub-agents",
+  "hooks",
+  "hooks-guide",
+  "commands",
+  "settings",
+  "mcp",
+  # orientation
+  "overview",
+  "features-overview",
+  # docs current workstreams actively reason about — pinned so they stop being guessed at
+  "cross-session-messaging",   # /msg and the peer channel
+  "worktrees",                 # the isolation: "worktree" adoption in repos/puck
+  "agent-sdk/plugins",         # plugin surface from the SDK side
+  "permission-modes",
+  "cli-reference",
+  "env-vars",
+  # ── the change feed ──────────────────────────────────────────────────────────────────
+  # ⭐ HIGHEST SIGNAL PER BYTE IN THE INDEX, and we nearly missed why. The `bin/` executables
+  # mechanism — which unblocked packaging the puck binary — was announced in w14, and we held
+  # w14 by luck while w13 and w15-w29 sat untracked. Cache the whole feed: it is ~8KB a week,
+  # and it is the only place that says what changed rather than what is.
+  "whats-new/index",
+  "whats-new/2026-w13",
+  "whats-new/2026-w14",
+  "whats-new/2026-w15",
+  "whats-new/2026-w16",
+  "whats-new/2026-w17",
+  "whats-new/2026-w18",
+  "whats-new/2026-w19",
+  "whats-new/2026-w20",
+  "whats-new/2026-w21",
+  "whats-new/2026-w22",
+  "whats-new/2026-w23",
+  "whats-new/2026-w24",
+  "whats-new/2026-w25",
+  "whats-new/2026-w26",
+  "whats-new/2026-w27",
+  "whats-new/2026-w28",
+  "whats-new/2026-w29",
+  "whats-new/2026-w30",
+  "whats-new/2026-w32",
+  "whats-new/2026-w33",
+  "whats-new/2026-w34",
+  "whats-new/2026-w35",
+  "whats-new/2026-w36",
+  "whats-new/2026-w37",
+]
+
+  [[set.urls]]
+  url  = "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
+  file = "CHANGELOG.md"
+
+  # Upstream serves these as distinct URLs with identical bytes. Recorded so a future
+  # divergence is a signal rather than a surprise; not fetched or persisted separately.
+  [set.aliases]
+  "slash-commands" = "skills"

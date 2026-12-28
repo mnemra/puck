@@ -1,0 +1,61 @@
+# CodeQL analysis for this workspace: pushes and pull requests to main, plus a
+# weekly run so a new query pack's findings surface without a code change.
+#
+# Top-level permissions are read-only; the one job raises its own grant to what
+# the CodeQL upload needs (security-events: write).
+#
+# Needs the repository to be public (or GitHub Code Security enabled) to run.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC, off-peak
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    # Job name interpolates matrix.language so GitHub renders the check-run
+    # contexts as "Analyze (rust)" and "Analyze (actions)". The `main` ruleset does
+    # not require them; if it ever does, those are the literal names to match.
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, actions]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+
+      - name: Build (rust)
+        if: matrix.language == 'rust'
+        run: cargo build --workspace --all-targets
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

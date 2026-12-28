@@ -1,0 +1,14 @@
+{
+  "name": "mnemra",
+  "description": "Peter Manahan's plugins.",
+  "owner": {
+    "name": "Peter Manahan"
+  },
+  "plugins": [
+    {
+      "name": "puck",
+      "source": "./plugin",
+      "description": "Puck's harness — the puck and brain CLIs, plus the orchestration agents and review skills that run on it."
+    }
+  ]
+}

@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+"""stash-trigger — Stop hook. The half that removes "manually" from stashing.
+
+Stashing by hand is the step this removes. The read side can be
+fully mechanical; the write side cannot, because composing a snapshot needs the
+model. A Stop hook is the documented way to make the model do a piece of work
+before its turn ends: returning {"decision": "block", "reason": ...} feeds the
+reason back as its next instruction.
+
+⛔ THE AUTO PATH COMMITS NOTHING. Ever. The explicit `/puck:stash` commits
+load-bearing edits first — uncommitted work is invisible to the next session, so
+that rule is right for a stash a human asked for. Composed with an automatic
+trigger the same rule would mean the harness commits the user's working tree unasked,
+several times a session, in every project, against a merge posture of worktree +
+squash-before-landing. Measured 2026-08-11: a working tree sat dirty on `main` with
+eight changed and untracked files. So this path records `Boundary: mid-task` plus
+DANGLING WORK and touches nothing.
+
+⛔ RE-ENTRY GUARD IS FIRST, BEFORE ANY OTHER CHECK. Blocking makes the model work;
+the model then stops again; the hook fires again. Unguarded, that never terminates.
+`stop_hook_active` is true whenever Claude is only still running because a Stop hook
+blocked, and the harness independently caps a blocking hook at eight consecutive
+blocks (raisable via CLAUDE_CODE_STOP_HOOK_BLOCK_CAP). The cap is a backstop for a
+bug, not the design — the guard is the design.
+
+⛔ THE CADENCE COUNTS STOP EVENTS, AND TWO EARLIER ATTEMPTS GOT THIS WRONG IN THE
+SAME WAY — by measuring something adjacent to what mattered and calling it the
+thing. Draft one used `transcript_path`'s SIZE ON DISK as a proxy for context
+pressure; cut because bytes are not live tokens and nothing calibrated the
+relationship. Draft two counted `"type":"assistant"` LINES, which sounds like turns
+and is not: it counts every tool-use step. Warden measured it on real transcripts —
+the counter advanced ~22 between two consecutive Stop events in one project, so a
+threshold of 20 cleared IN A SINGLE TURN, in every project on the machine. Worse,
+the harness's eight-consecutive-block cap could not see it, because the re-entry
+guard correctly allows the stop after each block: block/allow/block/allow is never
+consecutive.
+
+⭐ Counting Stop events removes the miscalibration, the whole-file transcript read
+and its failure branch in one move — a Stop IS one assistant turn, by definition,
+so there is nothing left to calibrate. ⚠ The THRESHOLD remains a judgement about how
+much unstashed context is tolerable, not a measurement; it is labelled as one on
+the stops default's doc comment in `cmd/puck/config_registry.rs`. ⛔ THE THRESHOLD AND THE OFF
+SWITCH COME FROM ONE CALL, `puck config hook-state`, made through
+`scripts/hook_gate.py` (#4814, R-5/R-6): DS-1's `stash_stops` and `stash_disable`.
+This file defines no default and reads no environment variable for either; the two
+variables that used to tune it are retired and inert. A failed read (puck absent,
+non-zero, timeout, unparseable or off-contract output, or a stash error) allows the
+stop and prints ONE `systemMessage` per session naming the setting, since a silent
+miss would leave the auto-stash off with nothing to say so. Brain not set up
+refuses silently: no `brain` command, no count, no print (R-19).
+
+⛔ THE STATE FILE IS PRIVATE AND DOES NOT OUTLIVE ITS SESSION (#4814, R-6; the maintainer,
+activity 12952). Its directory is `cmd/puck/hook_close.rs`'s: `TMPDIR` when set, else the
+macOS user temp dir or `/tmp`; an empty or relative `TMPDIR` (or macOS temp dir) is
+refused and the hook writes, removes and sweeps nothing. Every write leaves it 0600 and
+both read and write open it `O_NOFOLLOW`. `SessionEnd` removes that session's file and does nothing else; each
+Stop that has a set-up verdict removes this hook's regular, own, week-old files. A Stop that
+would write and cannot allows the stop, does not count it, and prints on every such Stop.
+
+⚠ PREDICTING COMPACTION IS EXPLICITLY NOT THIS HOOK'S JOB. `PreCompact`'s output
+contract is undocumented, and it does not need to be: SessionStart fires with
+matcher `compact`, so the carrier is restored after a compaction regardless. All
+this hook does is shrink the window of unstashed state.
+
+⛔ MUST NEVER FAIL A SESSION. Every failure path exits 0, which allows the stop.
+Blast radius is every session in every project where the plugin is enabled.
+
+⛔ **REWIRED 2026-08-17 (#3352, R8) — `next_path` CEASES TO EXIST under R5; this is
+not a substitution, it is a different shape.** Brain now names the carrier file, so
+there is no destination path left to hand the model — the auto path used to say
+"write {target} now"; it now says "compose the carrier, then hand it to `brain
+carrier write --file <path>`". The cadence check (`find_latest` before) is now
+`brain carrier get`, run from `cwd` since that verb takes no `--cwd` flag.
+
+⚠ **The `{project}` header label is resolved via `brain carrier root show`
+(`resolved_root_label`), not approximated from `cwd` — review caught
+that this label is not merely prose in the block `reason`: the model is told to
+copy it literally into the carrier's own `# Stash: {project} — {date}` header,
+which `brain carrier write` then persists into brain.** Called only in the rare
+blocking branch, not on every Stop event `carrier_identity` runs on.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+from datetime import date as _date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+try:
+    import hook_gate  # noqa: E402
+    from stash_format import SECTIONS  # noqa: E402
+except Exception:  # pragma: no cover - defensive; see module docstring
+    sys.exit(0)
+
+# ⛔ R-17: ONE DEADLINE, 8.5 s FROM THE START, INSIDE hooks.json's 10 s. Every
+# subprocess below gets the smaller of its own ceiling and the time left, so the
+# hook cannot be killed at its timeout in silence; with no time left it makes no
+# call and takes its failure path.
+DEADLINE = hook_gate.Deadline()
+
+# Per-call ceiling for each `brain` call, so one wedged subprocess cannot consume
+# the whole deadline. `puck`'s own 2 s ceiling lives in `hook_gate`.
+#
+# ⛔ THE RARE BLOCKING BRANCH MAKES TWO CALLS, NOT ONE — review (M4,
+# same finding as `stash-load`'s identical constant). `carrier_identity` runs on
+# EVERY Stop event; `resolved_root_label` runs ONLY when about to block, but on
+# that one branch the two are sequential, so the ceilings alone summed past the
+# 10 s timeout once the `puck` call joined them (2 + 4 + 4); the deadline above is
+# what bounds the sum now, and this stays each call's own ceiling.
+CALL_TIMEOUT = 4
+
+
+def allow_stop() -> None:
+    """Exit without blocking. The default for every uncertainty in this file."""
+    sys.exit(0)
+
+
+def report(message: str) -> None:
+    """The person's channel (`systemMessage`), never the model's: it may hold
+    causes, paths and setting names, which R-11 keeps out of model text."""
+    print(json.dumps({"systemMessage": message}))
+
+
+def unread_message(read: hook_gate.Unread | hook_gate.StashError) -> str:
+    """R-6's failed-read report: names the setting and, where `puck` gave one,
+    R-2's text. ⚠ `puck`'s own text is bounded and flattened before it prints."""
+    if isinstance(read, hook_gate.StashError):
+        return (
+            "stash-trigger: the auto-stash setting could not be read, so it is not "
+            f"counting stops. {hook_gate.tidy(read.message)}"
+        )
+    return (
+        f"stash-trigger: could not read `stash_stops` ({read.kind}: {read.cause}), "
+        "so the auto-stash is not counting stops."
+    )
+
+
+def report_failed_read(session_id: str, message: str) -> None:
+    """Once per session, whatever the cause: one flag in the state file, which every
+    rewrite carries. ⛔ When the flag cannot be recorded it prints anyway, on every
+    such Stop — silence would be the worse failure than a repeat."""
+    path = state_path(session_id)
+    if path is None:
+        report(message)
+        return
+    state = read_state(path)
+    if state.get("reported") is True:
+        return
+    write_state(path, {**state, "reported": True})
+    report(message)
+
+
+def cannot_count_message(path: Path | None) -> str:
+    """R-6: a threshold Stop whose state file cannot be written says so on every such
+    Stop, naming the path, or `TMPDIR` when it is what was refused — it is the only
+    way the person learns the auto-stash is not counting."""
+    cause = (
+        "TMPDIR is empty or not an absolute path"
+        if path is None
+        else f"the state file {path} cannot be read or written"
+    )
+    return f"stash-trigger: the auto-stash cannot count stops, so it will not fire: {cause}."
+
+
+# ⛔ THE DIRECTORY RULE IS `cmd/puck/hook_close.rs`'s (R-6, Decision levels): what
+# `std::env::temp_dir()` gives it, with an empty or relative `TMPDIR` refused. Python's
+# `tempfile.gettempdir()` is NOT that rule: it also reads `TEMP` and `TMP` and falls back
+# to the cwd, so a state file could land in a project. This module calls it nowhere.
+_CS_DARWIN_USER_TEMP_DIR = 65537  # <unistd.h>; Python's `os.confstr_names` lacks it.
+
+
+def resolve_state_dir(tmpdir: str | None, darwin_dir: str | None, is_macos: bool) -> Path | None:
+    """The directory for the state file, or `None` when it is refused: `TMPDIR` set but
+    empty or relative, or (macOS, `TMPDIR` unset) a `confstr` call that succeeded with an
+    empty or relative result. Rust's `temp_dir()` hands `hook_close.rs` that `PathBuf` and
+    its `is_absolute` check refuses it; only a FAILED call (`darwin_dir` is `None`) falls
+    back to `/tmp`. A refusal means no state file, and nothing is removed or swept. Pure, so
+    every case runs without touching the environment. `darwin_dir` is
+    `confstr(_CS_DARWIN_USER_TEMP_DIR)`, `None` when that call failed."""
+    if tmpdir is not None:
+        return Path(tmpdir) if tmpdir.startswith("/") else None
+    if is_macos and darwin_dir is not None:
+        return Path(darwin_dir) if darwin_dir.startswith("/") else None
+    return Path("/tmp")
+
+
+def state_dir() -> Path | None:
+    is_macos = sys.platform == "darwin"
+    tmpdir = os.environ.get("TMPDIR")
+    darwin_dir: str | None = None
+    if is_macos and tmpdir is None:
+        try:
+            darwin_dir = os.confstr(_CS_DARWIN_USER_TEMP_DIR)
+        except (ValueError, OSError):
+            darwin_dir = None
+    return resolve_state_dir(tmpdir, darwin_dir, is_macos)
+
+
+# `fullmatch`, never `$`: Python's `$` also matches before a trailing newline.
+STATE_NAME = re.compile(r"puck-stash-[0-9a-f]{16}\.json")
+SWEEP_AGE_SECONDS = 7 * 24 * 60 * 60
+
+
+def state_path(session_id: str) -> Path | None:
+    """Per-session, in the temp directory rather than in the repo, or `None` when
+    `TMPDIR` is refused (see `resolve_state_dir`).
+
+    This is ephemeral tuning state, not project state — it must not land in the
+    snapshot corpus, and it must not need a .gitignore
+    entry in every project the plugin reaches. Losing it costs one extra snapshot.
+    """
+    directory = state_dir()
+    if directory is None:
+        return None
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
+    return directory / f"puck-stash-{digest}.json"
+
+
+def is_own_state_file(is_regular_file: bool, owner_uid: int, expected_uid: int) -> bool:
+    """A pure function of the entry's uid and the effective uid, as
+    `cmd/puck/hook_close.rs#is_own_marker` is, so a test without root can pass it
+    another uid. A symlink or directory is not a state file; another user's is not ours."""
+    return is_regular_file and owner_uid == expected_uid
+
+
+def should_sweep(
+    is_regular_file: bool, owner_uid: int, expected_uid: int, name: str, age_seconds: float
+) -> bool:
+    """R-6's whole selection, pure over (type, owner, name, age): a regular file owned
+    by the effective uid, named exactly like a state file, last modified MORE than 7
+    days ago. Everything else in the directory is somebody else's."""
+    return (
+        is_own_state_file(is_regular_file, owner_uid, expected_uid)
+        and STATE_NAME.fullmatch(name) is not None
+        and age_seconds > SWEEP_AGE_SECONDS
+    )
+
+
+def sweep_old_state_files() -> None:
+    """Remove this hook's week-old state files, left by sessions that ended without a
+    `SessionEnd`. Best effort: an entry that vanishes or cannot be removed is retried by
+    the next Stop and nothing depends on it, so OSError is dropped per entry."""
+    directory = state_dir()
+    if directory is None:
+        return
+    euid, now = os.geteuid(), time.time()
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if STATE_NAME.fullmatch(name) is None:  # no lstat for the thousands of others
+            continue
+        entry = directory / name
+        try:
+            info = os.lstat(entry)
+            if should_sweep(stat.S_ISREG(info.st_mode), info.st_uid, euid, name, now - info.st_mtime):
+                os.unlink(entry)
+        except OSError:
+            continue
+
+
+def remove_session_state(session_id: object) -> None:
+    """`SessionEnd`: remove that payload's state file when `lstat` shows a regular
+    file. An empty or non-string `session_id` removes nothing (it would hash to a name
+    some other session could own). Makes no other call or write."""
+    if not isinstance(session_id, str) or not session_id:
+        return
+    path = state_path(session_id)
+    if path is None:
+        return
+    try:
+        if stat.S_ISREG(os.lstat(path).st_mode):
+            os.unlink(path)
+    except OSError:
+        return
+
+
+def read_state(path: Path) -> dict:
+    """The state file's object, or `{}` when it is absent, unreadable, not a regular
+    file or not an object — the session then starts its cadence over. `O_NOFOLLOW`: a
+    symlink at the path is a state file that cannot be read (R-6). `O_NONBLOCK`: a
+    FIFO planted there must not hang the hook."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return {}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return {}
+        state = json.loads(os.read(fd, 1 << 20).decode("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    finally:
+        os.close(fd)
+    return state if isinstance(state, dict) else {}
+
+
+def carried(state: dict, **fields: object) -> dict:
+    """`fields` plus the failed-read flag, which every rewrite in the session must
+    keep (R-6): dropping it would let a later failed read report a second time."""
+    return {**fields, "reported": True} if state.get("reported") is True else fields
+
+
+def write_state(path: Path, state: dict) -> bool:
+    """Returns whether the write succeeded. ⛔ N2 (Warden, round 2) — THE CALLER MUST
+    NOT FIRE IF THIS RETURNS FALSE.
+
+    The original swallowed OSError and blocked anyway, so a state file that could not
+    be written left `stops` pinned at the threshold and EVERY subsequent Stop blocked,
+    forever. Reproduced with `chmod 444` after the counter reached 11: six consecutive
+    stops, six blocks. That is round-1's Critical arriving through a different door,
+    and structurally invisible to the harness's eight-block cap for the same reason —
+    block/allow/block/allow is never consecutive. Real triggers: a full disk, a
+    read-only TMPDIR, or another local user pre-creating the file in a shared /tmp.
+
+    ⭐ The control fails CLOSED: if it cannot record that it fired, it does not fire.
+    That is strictly better than hardening the temp directory, and it collapses most
+    of the predictable-temp-filename exposure with it."""
+    # R-6: private (0600, an existing file's mode included) and never through a link.
+    # Created 0600 so there is no window; `fchmod` fixes a planted 0644. No `O_TRUNC`
+    # on open: the type is checked on the descriptor first, then truncated.
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        os.fchmod(fd, 0o600)
+        os.ftruncate(fd, 0)
+        data = json.dumps(state).encode("utf-8")
+        while data:
+            data = data[os.write(fd, data):]
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def carrier_identity(brain: Path, cwd: str, session_id: str) -> str | None:
+    """The newest carrier's identity for `cwd`'s root, via `brain carrier get`
+    (run FROM `cwd` — this verb has no `--cwd` flag, unlike `carrier root
+    show`/`register`; the SUBPROCESS launch directory is what decides which
+    root resolves here, UNLESS a session binding overrides it — see below).
+    Replaces `find_latest(root).name if latest else ""`.
+
+    Two outcomes, and the caller (`main`, below) MUST NOT conflate them:
+
+    - `""` (empty string, not `None`): the root resolves and has NOTHING
+      written yet — `brain carrier get` returns `{}` with exit 0 for that
+      case (R4's own acceptance: "an explicit empty result, not an error").
+      A legitimate cadence-tracking state, exactly like the old
+      `find_latest(root) is None`.
+    - `None`: no identity available AT ALL — cwd is not in any git repo, the
+      repo is not registered with brain, OR the call itself could not be
+      trusted (binary missing, subprocess failure, unparseable output, any
+      OTHER structured error). ⛔ The caller must bail WITHOUT touching state
+      on `None` — treating a transient call failure as "no carrier" would
+      RESET the cadence counter on every blip, and treating it as "unchanged"
+      would silently pin the counter and stop the auto-stash from ever firing
+      again (the exact shape N2's `write_state` fail-closed guard exists to
+      prevent, one layer up).
+    - a non-empty string: the carrier's brain-relative `path` — the new
+      cadence comparison key.
+
+    ⚠ **#3588 — `session_id` is passed via `CLAUDE_CODE_SESSION_ID` in the
+    SUBPROCESS'S OWN environment, explicitly, rather than left to whatever
+    this hook process inherited.** `carrier get`'s no-args resolution is
+    session-first (a bound launch root wins over cwd) — see brain task
+    #3588's own "Measured facts" for why relying on hook-environment
+    inheritance is unverified rather than assumed: setting it from the
+    payload's own `session_id` is what this hook DOES know, regardless of
+    what a Stop hook's ambient environment turns out to carry.
+    """
+    timeout = DEADLINE.timeout(CALL_TIMEOUT)
+    if timeout is None or not brain.is_file():
+        return None
+    try:
+        result = subprocess.run(
+            [str(brain), "--json", "carrier", "get"],
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+            timeout=timeout,
+            env={**os.environ, "CLAUDE_CODE_SESSION_ID": session_id},
+        )
+    except Exception:
+        return None
+    try:
+        parsed = json.loads(result.stdout)
+    except Exception:
+        return None
+
+    if result.returncode != 0:
+        # Covers BOTH "no identity for this cwd" (NOT_IN_GIT_REPO, NOT_FOUND,
+        # CONSTRAINT_VIOLATION — the old `project_root(cwd) is None` case) AND
+        # a genuine call failure (DATABASE_ERROR, GIT_ERROR, ...). Both mean
+        # "nothing safe to compare against" — see the docstring above.
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    path = parsed.get("path")
+    if path is None:
+        return ""  # registered/resolvable root, nothing written yet
+    return path if isinstance(path, str) else None
+
+
+def resolved_root_label(brain: Path, cwd: str) -> str:
+    """The `{project}` slot in `REASON`'s `# Stash: {project} — {today}` line —
+    NOT purely cosmetic prose, unlike the rest of the block the model reads:
+    the model is instructed to copy this literally into the carrier's own
+    HEADER, which is what `brain carrier write` then persists into brain.
+    review on `#3352`, confirming the label reaches the composed
+    body rather than only the ephemeral `reason` string.
+
+    The historical value (the OLD `project_root(cwd).name` this replaces) was
+    always the checkout's own directory basename — `example-app` from main,
+    `example-app-impl` from that worktree — never brain's `project` field (which can
+    span several repos). `brain carrier root show`'s `path` field is that same
+    checkout root, resolved via git rather than assumed to equal `cwd` itself,
+    so `Path(path).name` reproduces the historical value exactly, INCLUDING the
+    case `cwd` is a subdirectory of the root rather than the root itself (the
+    one case a bare `Path(cwd).name` gets wrong).
+
+    Called ONLY here, in the rare "about to block" branch — roughly once per
+    threshold-many Stop events, not on every one `carrier_identity` above runs
+    on — so a second `brain` subprocess call is cheap where it matters and
+    unpaid where it doesn't. Falls back to `Path(cwd).name` on any failure:
+    the label is not load-bearing enough to block the auto-stash over, only
+    precise enough to be worth resolving properly when the call succeeds.
+    """
+    fallback = Path(cwd).name
+    timeout = DEADLINE.timeout(CALL_TIMEOUT)
+    if timeout is None or not brain.is_file():
+        return fallback
+    try:
+        result = subprocess.run(
+            [str(brain), "--json", "carrier", "root", "show", "--cwd", cwd],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except Exception:
+        return fallback
+    if result.returncode != 0:
+        return fallback
+    try:
+        parsed = json.loads(result.stdout)
+    except Exception:
+        return fallback
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("path"), str):
+        return fallback
+    return Path(parsed["path"]).name or fallback
+
+
+# ⛔ SELF-CONTAINED BY DESIGN — DO NOT ADD A "GO READ /puck:stash" LINE BACK.
+# The original ended with exactly that, and Warden caught what it meant: `stash.md`
+# leads with the EXPLICIT path, whose loudest passage is "Commit as a report, not a
+# request... Do not ask permission." So the one instruction the auto path must
+# suppress was the most emphatic sentence in the document it was told to go read,
+# with `Bash` in allowed-tools and nothing gating it. Correct-if-read-carefully is
+# the bet this whole design exists to stop taking — its own founding evidence is
+# 2-of-51, 1-in-3 and this repo's 8-of-30.
+#
+# ⚠ The cost of inlining is a second copy of the section list, which is the drift the
+# format module argues against. It is bounded deliberately: the section NAMES come
+# from stash_format.SECTIONS at runtime, so the authoritative list stays single. Only
+# the guidance prose is duplicated, and the tests assert every section name appears.
+# ⛔ KEEP THIS SHORT. It renders in the user's terminal on every fire, so length is a
+# cost the user pays and nobody else does. Every clause below survived a cut; add one only by removing one.
+# The compression is prose-only. Each rule that was here is still here, and the tests
+# that assert the section names, the .md target and the two forbidden references
+# (stash.md, /puck:stash) all still pass — they are what makes this safe to compress.
+REASON = """\
+Cadence reached — compose the carrier now, then carry on. AUTOMATIC trigger, not \
+the user. ⛔ Commit NOTHING: uncommitted work gets RECORDED in the file, never resolved \
+(this is where the auto path differs from the human one). Do not announce it, do not \
+ask about it, do not treat it as a stopping point.
+
+Header `# Stash: {project} — {today}`, then `**Boundary:** mid-task` and \
+`**Origin:** auto`. Then every section, in order, "None." where genuinely empty \
+so a reader can tell nothing-to-report from writer-stopped-here: {sections}
+
+Absolute dates only ("{today}", never "yesterday"). Record ONLY what nothing else \
+recovers — what the user is thinking now, what was agreed in conversation, unfinished \
+threads, live branch/worktree state. Not task state, commits, diffs or rulings; if \
+it runs long, derivable material got in. Name a command rather than restating what \
+it owns.
+
+Write it to a temp file (any path), validate with `python3 {checker} <path>` — fix \
+the file, not the check — then `{brain} carrier write --file <path>`."""
+
+
+def main() -> None:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        allow_stop()
+
+    # `SessionEnd` (R-6): remove that session's state file and nothing else — no `puck`,
+    # no `brain`, no sweep, no print. Registered with timeout 1, so it does no more.
+    if payload.get("hook_event_name") == "SessionEnd":
+        remove_session_state(payload.get("session_id"))
+        sys.exit(0)
+
+    # ⛔ FIRST. See the module docstring — everything else is downstream of this.
+    active = payload.get("stop_hook_active")
+    if active is True or str(active).strip().lower() == "true":
+        allow_stop()
+
+    session_id = str(payload.get("session_id") or "")
+    cwd = str(payload.get("cwd") or "")
+    if not session_id or not cwd:
+        allow_stop()
+
+    # ⛔ THE ONE `puck` CALL, after the re-entry guard and the empty-field exit and
+    # before any `brain` call (R-6). Everything below it takes the stash state and
+    # the `brain` path from this result and from nowhere else (R-18).
+    read = hook_gate.read_hook_state(DEADLINE)
+    if isinstance(read, hook_gate.Unread):
+        report_failed_read(session_id, unread_message(read))
+        allow_stop()
+    stash = read.stash
+    brain = read.brain_path
+    # R-6: each Stop R-19 does not refuse sweeps this hook's week-old state files. A
+    # Stop with NO verdict (the branch above) sweeps nothing: the spec is silent on it
+    # and an unread verdict fails closed, deleting nothing.
+    if brain is not None:
+        sweep_old_state_files()
+    # A stash error is a failed read whatever the brain verdict says (SC4).
+    if isinstance(stash, hook_gate.StashError):
+        report_failed_read(session_id, unread_message(stash))
+        allow_stop()
+    # R-19: not set up refuses silently — no `brain`, no count, no print.
+    if brain is None:
+        allow_stop()
+    if isinstance(stash, hook_gate.Off):
+        allow_stop()
+    threshold = stash.stops
+
+    # ⛔ `None` bails HERE, before any state read/write — covers both "no
+    # identity for this cwd" (the old `project_root(cwd) is None` case) and a
+    # genuine call failure. See `carrier_identity`'s own doc comment for why
+    # conflating this with the `""` (resolvable-but-empty) case would be wrong.
+    identity = carrier_identity(brain, cwd, session_id)
+    if identity is None:
+        allow_stop()
+
+    path = state_path(session_id)
+    # R-6: a Stop that would write the state file and cannot allows, does not count,
+    # and says so on EVERY such Stop — no file holds a once-per-session flag.
+    if path is None:
+        report(cannot_count_message(None))
+        allow_stop()
+    state = read_state(path)
+
+    # Reset the count whenever a NEW carrier has appeared since the last check,
+    # whoever wrote it. This is what makes an explicit `/puck:stash` reset the
+    # cadence without the command having to know this hook exists — no coupling, and
+    # no second place holding a copy of the rule.
+    if state.get("latest_seen") != identity:
+        if not write_state(path, carried(state, latest_seen=identity, stops=0)):
+            report(cannot_count_message(path))
+        allow_stop()
+
+    stops = int(state.get("stops", 0)) + 1
+    if stops < threshold:
+        if not write_state(path, carried(state, latest_seen=identity, stops=stops)):
+            report(cannot_count_message(path))
+        allow_stop()
+
+    # ⛔ N2: fail closed. If the reset cannot be recorded, do not fire — otherwise the
+    # counter stays at the threshold and every subsequent Stop blocks forever.
+    if not write_state(path, carried(state, latest_seen=identity, stops=0)):
+        report(cannot_count_message(path))
+        allow_stop()
+
+    plugin_root = Path(__file__).resolve().parent.parent
+    print(
+        json.dumps(
+            {
+                "decision": "block",
+                "reason": REASON.format(
+                    # Resolved via `brain carrier root show`, not a bare
+                    # `Path(cwd).name` guess — this reaches the COMPOSED BODY's
+                    # own header line, which `brain carrier write` persists, so
+                    # it is not purely cosmetic prose. See
+                    # `resolved_root_label`'s own doc comment for why one more
+                    # `brain` call here is cheap (this branch fires roughly
+                    # once per `threshold` Stop events, not on every one).
+                    project=resolved_root_label(brain, cwd),
+                    sections=" · ".join(f"## {name}" for name in SECTIONS),
+                    today=_date.today().isoformat(),
+                    checker=plugin_root / "scripts" / "stash-check",
+                    brain=brain,
+                ),
+            }
+        )
+    )
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        allow_stop()

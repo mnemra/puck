@@ -1,0 +1,29 @@
+# Reviewed exclusions for `puck skill check-limits` (#3777, run by `just ci`).
+#
+# A skill over a documented limit fails the gate unless it is listed here with
+# the limit(s) it is excused from and a non-empty reason:
+#   tokens - SKILL.md over 5,000 est-tokens (ceil(bytes/3.3)); Claude Code
+#            re-attaches only the first 5,000 tokens after auto-compaction.
+#   lines  - SKILL.md over 500 lines.
+# A reference file over 100 lines with no contents heading in its first 40
+# lines is excused by a FILE-keyed entry (`file = "<repo-relative path>"`,
+# `limits = ["toc"]`); `skill` entries take only tokens/lines and `file`
+# entries only toc (a mismatch is an exit-2 parse error). Exact paths only.
+# Reconciliation fails loud: an entry naming a skill that no longer exists, or
+# excusing a limit the file no longer exceeds, is itself a violation. Delete the
+# entry when the skill is brought under the limit.
+
+[[exclude]]
+skill = "plugin-public/skills/no-ai-tells"
+limits = ["tokens"]
+reason = "Left unchanged (#3777), then provenance relocation only (#3784, gate D11, Peter 2026-10-07): composition contract, banned words, register-test and sentence-rules sit in the first ~5k tokens (16,500 B); the cut falls inside staging-rules, at the proof-attachment rule. A better fit needs a split or rule-wording compression, which D11 holds until the skills: preload-truncation question is measured."
+
+[[exclude]]
+skill = "plugin-public/skills/agent-design"
+limits = ["tokens"]
+reason = "Reordered move-only (#3777); hiring split out to agent-roster (#3783); then the #3784 remainder pass (history to docs/provenance, seven-block skeleton per D14, provenance-homes moved up after form, persona moved below skeleton, porting split out of keep-test into its own block at the end; 22,553 -> 23,064 B). Counted whole-file, as check-limits counts (est-tokens = ceil(bytes/3.3), so 5,000 tokens is 16,500 B): audience, keep-test, boundary, form, provenance-homes, sweep-protocol and the skeleton's imperative and table sit in the first 16,500 B; the cut falls in the skeleton's launched-actor exemption, so the rest of the skeleton, persona, launched-vs-dispatched, contradictions and porting are past it. Getting under needs rule-wording compression, which this pass did not take."
+
+[[exclude]]
+skill = "plugin-public/skills/canon-review"
+limits = ["tokens"]
+reason = "Reordered move-only (#3777), then the #3784 rewrite (history to docs/provenance, D07/D24/D25, 22,207 -> 19,357 B; then the agent-design back-pointer, R1, -> 19,492 B). Counted whole-file, as check-limits counts: what-ships, the bar, form, one-commit, traps, the value-trigger test, taxonomy's definition and the ladder up to its last bullet sit in the first 16,500 B; the cut falls inside the ladder's skill-or-decision-record bullet, so the principle-is-not-the-how paragraph, the operational form, the value/principle tells, posture-once, approval-not-a-freeze and how-loaded are past it. Getting under needs rule-wording compression or moving the taxonomy to references/, neither of which this pass took."

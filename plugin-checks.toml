@@ -1,0 +1,31 @@
+# Reviewed exclusions for `puck plugin check-skeleton`, `check-roster` and
+# `check-preload` (#3946, run by `just ci`). `check-frontmatter` takes none:
+# a malformed frontmatter block is not excusable.
+#
+# One entry excuses ONE rule in ONE file, exact repo-relative path, no globs:
+#
+#   [[exclude]]
+#   rule   = "roster-dangling-dispatch"   # a rule id the check prints
+#   file   = "plugin-public/skills/x/SKILL.md"
+#   reason = "why this finding is correct to leave standing"
+#
+# Excusable rules: roster-no-entry and roster-dangling-dispatch, read by
+# `check-roster` only. Every other rule is absolute and naming it here is an
+# exit-2 parse error: the structural frontmatter and balance rules, every
+# skeleton rule (skeleton-no-blocks and skeleton-misplaced-extra included)
+# and preload-refused. `canon-review` is never preloaded and the skeleton has
+# exactly one exemption, the launched actor; a per-file exclusion would
+# disable the control, not widen it. `check-skeleton` and `check-preload` read
+# no exclusions at all.
+#
+# Reconciliation fails loud (`exclusion-*`): an empty reason, a path outside
+# the check's range, a duplicate entry, or a rule the file no longer raises.
+# Delete the entry when the finding is fixed.
+#
+# A skill refuses preload into any agent's `skills:` list by declaring
+# `agent-preload: never` in its own frontmatter (`check-preload`). The value
+# `never` is the only one accepted; `canon-review` carries it.
+#
+# Empty on purpose today: every agent and skill passes without an excuse. The
+# launched session actor (`Puck`) is exempt from the skeleton by identity, not
+# by an entry here - see `cmd/puck/plugin.rs`, `run_skeleton`.

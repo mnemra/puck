@@ -1,0 +1,12 @@
+# Paths on which `just ci` may be skipped (#4574; scripts/ci_skip.py). One per line; a
+# directory entry matches everything beneath it, by whole path segment. Read from `main`,
+# never from a branch, and a change to this file always runs the gate.
+#
+# Keep this right by hand: an entry is valid only while nothing `just ci` runs reads a
+# file under it. Checked 2026-11-04 over scripts/, cmd/, libs/, justfile (include_str,
+# read_to_string, git show, path literals), with `docs/specs` as the positive control:
+# cmd/puck/tests/upstream_test.rs `s_herm_1` reads docs/specs/2026-09-17-upstream-drift.md,
+# so docs/specs/ is NOT listed. Add an entry only after repeating that search.
+# `plugin-public/` is read by the gate and stays off.
+.claude/agent-memory/
+docs/plans/

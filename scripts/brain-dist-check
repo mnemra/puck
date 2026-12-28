@@ -1,0 +1,108 @@
+#!/usr/bin/env -S python3 -B
+"""R-10 (#4642): verify the brain checkout's `dist/` pair before anything here consumes it.
+
+`-B` matters: macOS's Command Line Tools python otherwise writes a bytecode cache for
+its stdlib under `$HOME/Library/Caches`, and this step writes nothing (measured: the S-11
+fixture snapshot caught it).
+
+Takes no arguments. Reads `dist/` in the brain checkout `scripts/brain_dir.py` names
+(`$HOME/work/projects/brain`, or `$PUCK_BRAIN_DIR`):
+`brain` (a regular, executable file whose `--version` exits 0 and reports a SHA other
+than `unknown`) and `brain_bin.cdx.json` (JSON, `bomFormat` CycloneDX,
+`metadata.component.name` brain). Prints the SHA on success.
+
+Called by `just stage-plugin` before anything else in its body, so a refusal leaves an
+existing `plugin/` untouched. Runnable alone from any checkout depth.
+
+Never takes `brain` from PATH, `~/.cargo/bin` or `plugin/bin`: it spawns the one
+absolute path. Never runs cargo and never writes: the only process it starts is
+`dist/brain --version`.
+
+Fails closed (control-integrity CI1): every error path, including an unexpected
+exception, is a refusal (exit 1). Exit 0 is reached only by the last line of `check()`.
+"""
+
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+import brain_dir
+
+FIX = "just ci on main in brain's primary checkout"
+VERSION_TIMEOUT_SECONDS = 20
+
+
+class Refuse(Exception):
+    pass
+
+
+def check():
+    try:
+        dist = os.path.join(brain_dir.checkout(), "dist")
+    except ValueError as why:
+        raise Refuse(str(why)) from why
+    brain = os.path.join(dist, "brain")
+    sbom = os.path.join(dist, "brain_bin.cdx.json")
+    where = f"{dist}"
+
+    if not os.path.isdir(dist):
+        raise Refuse(f"{where} does not exist")
+    if not os.path.isfile(brain):
+        raise Refuse(f"{brain} is not a regular file (absent?)")
+    if not os.access(brain, os.X_OK) or not (os.stat(brain).st_mode & stat.S_IXUSR):
+        raise Refuse(f"{brain} is not executable")
+    if not os.path.isfile(sbom):
+        raise Refuse(f"{sbom} is not a regular file (absent?)")
+    try:
+        with open(sbom, "rb") as fh:
+            doc = json.loads(fh.read())
+    except (OSError, ValueError) as err:
+        raise Refuse(f"{sbom} is not readable JSON: {err}") from err
+    if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX":
+        raise Refuse(f"{sbom} bomFormat is not CycloneDX")
+    meta = doc.get("metadata")
+    comp = meta.get("component") if isinstance(meta, dict) else None
+    if not isinstance(comp, dict) or comp.get("name") != "brain":
+        raise Refuse(f"{sbom} metadata.component.name is not brain")
+
+    try:
+        proc = subprocess.run(
+            [brain, "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=VERSION_TIMEOUT_SECONDS,
+            env={"PATH": "/usr/bin:/bin"},
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        raise Refuse(f"{brain} --version could not run: {err}") from err
+    if proc.returncode != 0:
+        raise Refuse(f"{brain} --version exited {proc.returncode}")
+    found = re.search(r"\(([^()\s]+)\)\s*$", proc.stdout.strip())
+    if not found:
+        raise Refuse(f"{brain} --version printed no (<sha>): {proc.stdout.strip()!r}")
+    sha = found.group(1)
+    if sha == "unknown":
+        raise Refuse(f"{brain} --version reports unknown")
+    print(f"brain-dist-check: ok {where} sha {sha}")
+
+
+def main():
+    try:
+        check()
+    except Refuse as why:
+        print(f"brain-dist-check: REFUSED: {why}", file=sys.stderr)
+    except BaseException as err:  # noqa: BLE001 - fail closed on any error
+        print(f"brain-dist-check: REFUSED: internal error: {err!r}", file=sys.stderr)
+    else:
+        return 0
+    print(f"  fix: run `{FIX}`", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

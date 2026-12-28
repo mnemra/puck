@@ -1,0 +1,69 @@
+[package]
+name    = "puck"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+build   = "./build.rs"
+
+[[bin]]
+name = "puck"
+path = "./main.rs"
+
+# R6 (#3902): the compiled stand-in for `claude` that the `puck home` tests put
+# first on PATH. A `[[bin]]`, not a shell script, because a shebang rewrites
+# `argv[0]` and R6 pins `argv[0]` = `claude`. It lives outside `tests/` so cargo
+# does not auto-discover it as a test target, and `stage-plugin` copies
+# `target/release/puck` by name, so it never ships.
+[[bin]]
+name = "fake-claude"
+path = "./test-helpers/fake_claude.rs"
+
+[features]
+# Set by `just ci-rust-hosted` alone, by command line: marks the tests that need a real
+# `brain`, built from its own repository, as ignored on a runner with no checkout of it.
+# Never a default, and no manifest enables it; scripts/test-ci-plugin-deps.py pins both.
+no-real-brain = []
+
+[dependencies]
+canon-decisions-core = { path = "../../libs/canon-decisions-core" }
+canon-record-check-core = { path = "../../libs/canon-record-check-core" }
+merge-core           = { path = "../../libs/merge-core" }
+upstream-core        = { path = "../../libs/upstream-core" }
+git2                 = { workspace = true }
+clap                 = { workspace = true }
+anyhow               = { workspace = true }
+serde_json           = { workspace = true }
+toml                 = { workspace = true }
+ratatui              = { workspace = true }
+libc                 = { workspace = true }
+# chrono, sha2: `puck retro` (#4545) parses RFC 3339 transcript stamps and keys the
+# draw with sha256. Both were dev-dependencies already (FACT-7 of the retro spec lists
+# them in this crate's lock entry), so promoting them leaves Cargo.lock unchanged.
+chrono               = { workspace = true }
+sha2                 = { workspace = true }
+
+[build-dependencies]
+# R28 (#3336/#3660): parses `plugin-public/.claude-plugin/plugin.json` at
+# compile time — already a regular dependency of this crate (see
+# `[dependencies]` above), so this is not a new crate, only a second
+# compilation of one already reviewed and in `Cargo.lock`.
+serde_json = { workspace = true }
+
+[dev-dependencies]
+assert_cmd = { workspace = true }
+predicates = { workspace = true }
+tempfile   = { workspace = true }
+# sha2: S-DELTA-7 recomputes the source file's digest independently of
+# `upstream-core`'s own hashing, to assert the header's `sha256=` field
+# against a value the test derived itself, not a value the code under
+# test also produced.
+sha2       = { workspace = true }
+# chrono: S-DELTA-7 recomputes the source file's mtime independently, so
+# the header's `modified=` field is checked as a full-line template
+# match (the exact value, not merely "the substring `modified=` occurs
+# somewhere") — same idiom `format_mtime` itself uses in `upstream-core`.
+chrono     = { workspace = true }
+
+[lints]
+workspace = true

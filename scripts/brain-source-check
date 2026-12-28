@@ -1,0 +1,117 @@
+#!/usr/bin/env -S python3 -B
+"""R-11 (#4642): refuse a package whose `dist/brain` is not built from the brain checkout's tip.
+
+Takes no arguments. Reads brain's primary checkout, the directory
+`scripts/brain_dir.py` names (`$HOME/work/projects/brain`, or `$PUCK_BRAIN_DIR`):
+  - `HEAD` must be the commit `main` points at;
+  - the working tree must be clean (tracked changes and untracked files; ignored
+    `dist*/` does not count);
+  - the SHA `dist/brain --version` reports must be lowercase hex, at least 7
+    characters, and a prefix of that tip.
+Prints the full tip SHA, alone, on stdout (`just package` captures it). Messages go to
+stderr. Called first by `just package`; runnable alone. Writes nothing.
+
+Fails closed (control-integrity CI1): every error path, including an unexpected
+exception, is a refusal (exit 1). Exit 0 is reached only by the last line of `check()`.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+import brain_dir
+
+MIN_SHA = 7
+TIMEOUT_SECONDS = 30
+
+
+class Refuse(Exception):
+    pass
+
+
+def git(repo, *args):
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "-C", repo, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        raise Refuse(f"git {' '.join(args)} could not run: {err}") from err
+    if proc.returncode != 0:
+        raise Refuse(f"git {' '.join(args)} exited {proc.returncode}: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def check():
+    try:
+        repo = brain_dir.checkout()
+    except ValueError as why:
+        raise Refuse(str(why)) from why
+    brain = os.path.join(repo, "dist", "brain")
+    if not os.path.isdir(repo):
+        raise Refuse(f"{repo} does not exist")
+
+    tip = git(repo, "rev-parse", "--verify", "refs/heads/main^{commit}").strip()
+    head = git(repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tip):
+        raise Refuse(f"main's tip is not a full SHA: {tip!r}")
+    if head != tip:
+        raise Refuse(f"{repo} HEAD {head} is not main's tip {tip}")
+    dirty = git(repo, "status", "--porcelain", "--untracked-files=normal")
+    if dirty.strip():
+        raise Refuse(f"{repo} working tree is not clean:\n{dirty.rstrip()}")
+
+    try:
+        proc = subprocess.run(
+            [brain, "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            env={"PATH": "/usr/bin:/bin"},
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        raise Refuse(f"{brain} --version could not run: {err}") from err
+    if proc.returncode != 0:
+        raise Refuse(f"{brain} --version exited {proc.returncode}")
+    found = re.search(r"\(([^()\s]+)\)\s*$", proc.stdout.strip())
+    if not found:
+        raise Refuse(f"{brain} --version printed no (<sha>): {proc.stdout.strip()!r}")
+    sha = found.group(1)
+    if not re.fullmatch(r"[0-9a-f]+", sha):
+        raise Refuse(f"{brain} --version SHA {sha!r} is not lowercase hex")
+    if len(sha) < MIN_SHA:
+        raise Refuse(f"{brain} --version SHA {sha!r} is under {MIN_SHA} characters")
+    if not tip.startswith(sha):
+        raise Refuse(
+            f"{brain} --version SHA {sha} is not a prefix of main's tip {tip}: "
+            "dist/ was built from another commit"
+        )
+    print(tip)
+
+
+def main():
+    try:
+        check()
+    except Refuse as why:
+        print(f"brain-source-check: REFUSED: {why}", file=sys.stderr)
+    except BaseException as err:  # noqa: BLE001 - fail closed on any error
+        print(f"brain-source-check: REFUSED: internal error: {err!r}", file=sys.stderr)
+    else:
+        return 0
+    print(
+        "  fix: run `just ci on main in brain's primary checkout` "
+        "so dist/ is rebuilt from main's tip",
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

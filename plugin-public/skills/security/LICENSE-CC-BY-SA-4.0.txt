@@ -1,0 +1,14 @@
+Licence notice for this directory (plugin-public/skills/security/)
+
+The content in this directory that is adapted from the OWASP Top 10:2025
+by the OWASP Top 10 Team (https://top10.owasp.org/) is licensed under Creative Commons
+Attribution-ShareAlike 4.0 International (CC-BY-SA-4.0):
+https://creativecommons.org/licenses/by-sa/4.0/
+
+The material was condensed, reorganised and reworded; it is not reproduced
+unmodified. Sources, changes and the other upstream credit (CoSAI CodeGuard,
+CC-BY-4.0) are in references/NOTICE.md.
+
+Except where a directory or file carries its own notice, the rest of this
+repository is licensed under the MIT licence; see the LICENSE file at the
+repository root.

@@ -1,0 +1,58 @@
+# Reviewed exclusions for `puck skill check-markers` (#3784, run by `just ci`).
+#
+# History written into markdown an agent loads at runtime fails the gate: an ISO
+# date, a `#NNN` task ref, `Measured 20NN`, `Ruled by`, `Origin:`,
+# `Validated:`, or a history phrase ("used to <verb>", "earlier / previous /
+# first version of this", "inverted 20NN", "until 20NN"). Range: CLAUDE.md and
+# CLAUDE.local.md, nested ones included where tracked; SKILL.md and
+# references/** under .claude/skills and the plugin-public and plugin-private
+# skill roots; every *.md under .claude/{rules,agents,commands} and under the
+# two plugin trees' rules, agents and commands.
+# Not counted: a date inside a path, URL, filename or code span, and `Origin:`
+# after a hyphen (a header name).
+#
+# An entry names one file, the SHAPES it is excused from and a non-empty
+# reason. Shapes are the rule names the check prints: marker-iso-date,
+# marker-task-ref, marker-measured, marker-ruled-by, marker-origin,
+# marker-validated, marker-history-phrase. `marker-unclosed-fence` can never be
+# excluded. Exact repo-relative paths only; no globs. This file ships publicly,
+# so a path under plugin-private/ or .claude/ is refused: reword that file.
+#
+# A stale entry fails loud: a path outside the range, or a listed shape the
+# file no longer holds, is itself a violation (`exclusion-*`, as in
+# skill-limits.toml, whose vocabulary this file shares). Delete the shape, or
+# the entry, when the file is clean.
+#
+# Why a sibling of skill-limits.toml and not a new table in it: that file's
+# parser rejects unknown top-level keys and types every entry by a limit name;
+# the two checks reconcile on unrelated facts.
+#
+# Not listed on purpose: the two `references/evidence.md` files (agent-design,
+# design-quality). The ruling named them as excluded runtime reference; measured
+# 2026-10-15, agent-design's holds no marker shape (so an entry would be stale)
+# and design-quality has no such file.
+
+[[exclude]]
+file = "plugin-public/skills/security/references/NOTICE.md"
+shapes = ["marker-iso-date"]
+reason = "Licence attribution (#3784 decision 13): the 'checked <date>' stamps record when the upstream CC-BY / CC-BY-SA licence text was verified. Attribution text a licence requires is not provenance of this plugin's rules."
+
+[[exclude]]
+file = "plugin-public/skills/review-core/references/NOTICE.md"
+shapes = ["marker-iso-date"]
+reason = "Licence attribution (#4705): the 'checked <date>' stamp records when the upstream Apache-2.0 licence was verified. Attribution text a licence requires is not provenance of this plugin's rules."
+
+[[exclude]]
+file = "plugin-public/skills/rust-review/references/NOTICE.md"
+shapes = ["marker-iso-date"]
+reason = "Licence attribution (#4705): the 'checked <date>' stamp records when the upstream Apache-2.0 licence was verified. Attribution text a licence requires is not provenance of this plugin's rules."
+
+[[exclude]]
+file = "plugin-public/skills/security-ai-llm/SKILL.md"
+shapes = ["marker-iso-date"]
+reason = "Upstream edition identifiers (#3494): the MCP specification names its revisions by date (2026-07-28), so a revision-suffixed tag is an edition, not provenance; the <freshness> line states the editions and the read date so a reviewer can tell when the lens predates a newer edition, which the parked refresh (D4 option ii) re-checks at each upstream review."
+
+[[exclude]]
+file = "plugin-public/skills/security-ai-llm/references/mcp-authorization.md"
+shapes = ["marker-iso-date"]
+reason = "Upstream edition identifiers (#3494): the MCP specification revisions 2026-07-28 and 2025-11-25 are date-named; the checks cite them by revision, and the back-compat line names the older one."

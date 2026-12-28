@@ -1,0 +1,100 @@
+# Build output
+/target/
+
+# ⛔ `plugin/` IS BUILD OUTPUT IN FULL — never edit it, never commit it. Source lives
+# in two trees that `just stage-plugin` merges into it: `plugin-public/` (ships when the
+# plugin is published) and `plugin-private/` (a private tree this repository does not carry). The ignore is on the whole
+# directory ON PURPOSE. Ignoring individual copied paths instead would need one rule per
+# path, and the first private file added without its rule gets committed into the merged
+# tree — silently, since git reports nothing when content it was never told to ignore is
+# staged. Whole-directory means a new private component is covered by construction.
+# This also carries the compiled binaries, which are arch-pinned and rebuilt on demand.
+/plugin/
+
+# ⛔ The `/plugin/` rule above does NOT reach these — it ignores the BUILD tree
+# only, and `plugin-public/` and `plugin-private/` are SOURCE trees outside it.
+# `plugin-public/bin/{puck,brain}` were once committed there anyway (at the
+# public/private split), 5.8MB of build output sitting in a source tree until
+# untracked by #3261. `plugin-private/bin/` is ignored too, so a
+# private tree added to a checkout cannot commit a binary.
+/plugin-public/bin/
+/plugin-private/bin/
+
+# Docker testbed build output — arch-pinned, rebuilt on demand by `just test-plugin`.
+docker/testbed/.build/
+
+# Coverage output (llvm-cov / profraw) — arch-specific, regenerated on demand
+*.profraw
+*.profdata
+
+# ⛔ Databases and env files must never be tracked. Carried verbatim from
+# the predecessor repository on absorb (#3203) — of everything in that file this is the one
+# block whose loss is EXPOSURE rather than noise, and brain's own puck.db sits
+# in this tree's blast radius now.
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+# `*.env` added on absorb — NOT carried from either repo, both of which covered
+# only `.env*`. Measured 2026-08-11 with a probe file: `probe.db`, `.env.probe`
+# and `puck.db` were all correctly ignored while `probe.env` was VISIBLE to git.
+# A pre-existing gap in both source repos rather than a merge regression, but
+# this is the block whose failure mode is exposure, so it gets closed here.
+*.env
+
+# Coverage
+lcov.info
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Claude Code hook state — regenerated locally, never a repo artifact.
+.claude/hooks/state/
+
+# Worktree management (Puck owns these)
+.worktrees/
+
+# Agent-tool worktrees — `isolation: "worktree"` puts them here, and a worktree
+# the agent COMMITTED in survives cleanup (measured 2026-08-05, CC 2.1.222), so
+# it surfaces as untracked in this repo until someone tears it down.
+.claude/worktrees/
+
+# Untracked merge artifact (dispatch convention).
+MERGE_MESSAGE
+
+# ⛔ `scratch/` is NOT ignored, and that is deliberate — `D-ScratchFileHandling`, ruled
+# 2026-08-25 (#3379). Working files are COMMITTED on the branch the work happens on, so they
+# survive: `git worktree remove` deletes an *ignored* file with rc=0 and no refusal, while an
+# *untracked* one makes it refuse. Ignoring this directory turned a loud guard into a silent
+# deletion, on the standard path, since all work happens in worktrees.
+# ⚠ `main` must carry NONE of it. That half is enforced by `check-scratch-clean` in `just ci`,
+# not by this file — a gitignore cannot express per-branch, and prose would not have caught it.
+
+# Agent memory is machine-local working state and this repository is published.
+.claude/agent-memory/
+
+# ⛔ Nor inside the plugin SOURCE trees: `.claude/agent-memory/` is where an
+# agent WRITES memory, so an agent that ran with cwd under `plugin-public/` left
+# a live write path inside a tree that gets published. Until #3366 the staged
+# tree was a copy of the DISK, so the first memory file written there would have
+# shipped in the next release zip; index-based staging is the structural fix and
+# stands on its own. This is a second, independent layer: it keeps such a file
+# from being committed — which would make it tracked, and therefore staged.
+# `/**/` matches ZERO OR MORE directories, so it covers `plugin-public/.claude/`
+# as well as `plugin-public/canon/.claude/`.
+plugin-public/**/.claude/agent-memory/
+plugin-private/**/.claude/agent-memory/
+
+# Python bytecode. `plugin/scripts/` became an importable package on
+# 2026-08-11 (stash_format), so __pycache__ now appears INSIDE the shipped
+# plugin tree — where it would be committed and would break `activate`'s
+# postcheck, which compares the installed cache byte-for-byte against the
+# deployed payload and is the only honest proof that a deploy landed.
+__pycache__/
+*.pyc
+
+# Generated avatar images, kept out of git (#3227).
+/team/avatars/

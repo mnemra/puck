@@ -1,0 +1,19 @@
+[package]
+name    = "canon-decisions-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "canon_decisions_core"
+path = "./canon_decisions_core.rs"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

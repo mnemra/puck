@@ -1,0 +1,21 @@
+Licence notice for this directory (plugin-public/skills/security-ai-llm/)
+
+The content in this directory that is adapted from the OWASP Top 10 for LLM
+Applications 2026, the OWASP Top 10 for Agentic Applications 2026 and the OWASP
+Agentic Skills Top 10 is licensed under Creative Commons
+Attribution-ShareAlike 4.0 International (CC-BY-SA-4.0):
+https://creativecommons.org/licenses/by-sa/4.0/
+
+The content adapted from the Model Context Protocol specification is used under
+the Apache License, Version 2.0 (LICENSE-Apache-2.0.txt beside this file). The
+content adapted from that project's Security Best Practices page is used under
+Creative Commons Attribution 4.0 International (CC-BY-4.0):
+https://creativecommons.org/licenses/by/4.0/
+Earlier contributions to either that are not yet relicensed are under the MIT
+License (LICENSE-MIT.txt beside this file).
+
+The material was condensed, reorganised and reworded; it is not reproduced
+unmodified. Sources and changes are in references/NOTICE.md.
+
+The rest of the content in this directory is under the MIT licence; see the
+LICENSE file at the repository root.

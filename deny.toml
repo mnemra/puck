@@ -1,0 +1,83 @@
+# cargo-deny configuration — license, advisory, and ban checks.
+# Mirrors the license tiers in the `dev-loop` skill's <dependencies>.
+# Schema version 2 — denies unknown/copyleft licenses implicitly.
+# Run: `cargo deny check`
+
+[graph]
+targets = []
+
+[licenses]
+version = 2
+# Don't warn when a license in `allow` isn't used by any dep — the list declares
+# policy, not present-day usage.
+unused-allowed-license = "allow"
+
+# Green tier — auto-proceed.
+# SPDX dual expressions ("MIT OR Apache-2.0") resolve automatically when at
+# least one of the listed licenses is in `allow`.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unlicense",
+    "CC0-1.0",
+    # Unicode-3.0 — permissive; required by `unicode-ident` (transitive dep of clap).
+    # Hit by any project using clap; tightening means removing clap.
+    "Unicode-3.0",
+    # ─── Added by the 2026-08-11 absorb (#3203) ───────────────────────────────
+    # brain's closure needs both. Carried from the absorbed repo's hand-tuned deny.toml
+    # with its per-crate reasons intact — a generic allowlist fails on it.
+    "Unicode-DFS-2016",  # required by some transitive deps
+    "Zlib",              # required by foldhash
+]
+
+# Yellow tier (LGPL, MPL-2.0) — add per-crate exceptions below after approval.
+# [[licenses.exceptions]]
+# name = "some-lgpl-crate"
+# version = "*"
+# allow = ["LGPL-2.1"]
+
+# #3336, ruled by Peter (activity 5479, F22): `rustls-platform-verifier` pulls
+# `webpki-root-certs` as a `wasm32`-only dependency. Named per-crate exception
+# only — not a global allow-list entry, and not a narrowing of `[graph]
+# targets`, which would silently stop checking every other target.
+[[licenses.exceptions]]
+name = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
+# Red tier (GPL, AGPL, SSPL) — denied implicitly (not in `allow`).
+
+[advisories]
+version = 2
+# An orphaned ignore fails the gate: once chrono leaves Cargo.lock this entry
+# matches nothing, and cargo-deny reports it as an error.
+unused-ignored-advisory = "deny"
+# Both said outright, because cargo-deny's defaults differ by version, and a
+# "workspace" scope skips indirect dependencies. (0.19.0 also reports no unsound
+# advisory at its default scope while `unmaintained` is "all".)
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no fixed version; replacement parked as #4834, ignore added 2026-11-18 under #4833. Remove with chrono." },
+    { id = "RUSTSEC-2026-0706", reason = "git2 0.21 DiffBinaryFile::data() UB; no call site. Fix is git2 0.22 (API break, libgit2 2.0). Remove with that upgrade (#5120)." },
+]
+# R13 (#3902): explicit, because cargo-deny's default for a yanked crate was not
+# verified. A yank is a maintainer saying "do not use this version".
+yanked = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards         = "allow"
+
+# ─── Adopted on the 2026-08-11 absorb (#3203) ──────────────────────────────────
+# This repo had no `[sources]` section at all, which means it silently accepted
+# a dependency from any registry or git host. That is the one place the two
+# files differed on POSTURE rather than on taste, so the stricter side wins.
+[sources]
+unknown-registry = "deny"
+unknown-git      = "deny"
+allow-registry   = ["https://github.com/rust-lang/crates.io-index"]
+allow-git        = []

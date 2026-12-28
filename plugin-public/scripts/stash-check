@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""stash-check — fail a session snapshot that does not satisfy the format.
+
+⭐ THIS SCRIPT IS THE POINT OF THE REDESIGN. The retired workspace's carrier system
+was not badly designed; it was unenforced, and the numbers are unambiguous:
+
+  - 2 of 51 handoff files carried the section the spec marks *required*.
+  - roughly 1 in 3 session stashes used the canonical section set.
+  - the open-questions rule was ruled 2026-07-27 with a correct diagnosis and
+    violated four times AFTER the ruling.
+
+A prose template asking a model to comply landed around a third of the time. So the
+write path runs this on its own output before claiming done, and the read hook flags
+a snapshot that fails it. The maintainer, 2026-08-11, on rebuilding the command: "we can make
+it better even" — this is the better part.
+
+⚠ IT FAILS ON AN EMPTY TARGET SET, deliberately, and that behaviour is inherited
+from an earlier frontmatter check because it has already earned its place twice.
+That check once globbed zero files and returned 0 — a green check that had checked
+nothing. Then on 2026-08-11 it reported "14 file(s) OK" while being structurally
+blind to the plugin's first command, because its glob named skills and agents only.
+⇒ A NON-EMPTY TARGET SET IS NOT EVIDENCE OF COVERAGE, and "no files found" must be
+an error rather than a pass.
+
+⛔ **`--latest [project-dir]` IS GONE — 2026-08-17, #3352 R8.** It used to resolve
+`.claude/stash/`'s newest file for a project via `find_latest`, which no longer
+exists (`stash_format.py`'s module doc explains the split: carrier location moved
+to `brain carrier get`/`carrier write`, this script kept only the body-format
+validation). Rebuilding `--latest` on `brain carrier get` would mean a
+plugin-shipped script reaching into brain's data by CLI, which this repo's own
+`CLAUDE.md` forbids for shipped component text — and there is no file on disk to
+hand `parse()` any more; a carrier's body arrives as a JSON string, not a path.
+Its only callers were `stash-trigger` (which passed a real temp PATH, never
+`--latest`) and this repo's own test suite; neither needs it now. Always name a
+file.
+
+Usage:
+    stash-check <path-to-snapshot> [...]     check the named snapshots
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stash_format import parse  # noqa: E402
+
+
+def resolve_targets(argv: list[str]) -> list[Path]:
+    return [Path(arg).resolve() for arg in argv]
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+
+    targets = resolve_targets(argv)
+    if not targets:
+        print(
+            "stash-check: no target files — refusing to exit 0 on an empty target "
+            "set. A check that checked nothing must not look like a check that passed.",
+            file=sys.stderr,
+        )
+        return 2
+
+    failures = 0
+    for path in targets:
+        if not path.is_file():
+            print(f"✗ {path}: not a file", file=sys.stderr)
+            failures += 1
+            continue
+
+        snap = parse(path)
+        if snap.ok:
+            print(f"✓ {path.name}: boundary={snap.boundary} origin={snap.origin}")
+            continue
+
+        failures += 1
+        print(f"✗ {path.name}: {len(snap.errors)} problem(s)", file=sys.stderr)
+        for problem in snap.errors:
+            print(f"    - {problem}", file=sys.stderr)
+
+    if failures:
+        print(
+            f"\nstash-check: {failures} of {len(targets)} snapshot(s) failed. "
+            "Fix the file rather than the check — the format exists because the "
+            "prose version of it held about a third of the time.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"stash-check: {len(targets)} snapshot(s) OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

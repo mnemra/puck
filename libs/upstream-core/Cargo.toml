@@ -1,0 +1,42 @@
+[package]
+name    = "upstream-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "upstream_core"
+path = "./upstream_core.rs"
+
+[dependencies]
+serde      = { workspace = true }
+serde_json = { workspace = true }
+thiserror  = { workspace = true }
+# chrono: R8's `modified=` field (UTC ISO-8601 seconds) on the delta file's
+# provenance header — the same `to_rfc3339_opts(SecondsFormat::Secs, true)`
+# idiom `brain-core` already uses.
+chrono     = { workspace = true }
+# sha2: R8's `sha256=` field.
+sha2       = { workspace = true }
+# toml: R12's `cmd/puck/upstream-sources.toml` schema — already a
+# workspace dependency that other members parse TOML files
+# with; this is that same in-stack path,
+# not a new dependency.
+toml       = { workspace = true }
+# ureq: R17/F9's HTTPS transport — see the root `Cargo.toml`'s own comment
+# on this dependency for the feature-list rationale (T2, `#3336`). Lives
+# here, not in `cmd/puck`, because R25 puts the `Fetcher` implementation
+# in this crate; `cmd/puck/upstream.rs` never imports `ureq` directly.
+ureq       = { workspace = true }
+# git2: R14's docs-cache git repository (T9 run 2, `#3336`) — already a
+# workspace dependency added for `merge-core` (#3514); see the root
+# `Cargo.toml`'s own comment for the vendored-libgit2 rationale. This is
+# an existing workspace dep gaining a second consumer, not a new one.
+git2       = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,22 @@
+# Scoped to docker/testbed/Dockerfile (BuildKit resolves <dockerfile-path>.dockerignore
+# ahead of a root .dockerignore) — keeps the build context small without
+# touching anything at repo root. Confirmed honoured empirically before use.
+target/
+.git/
+.worktrees/
+.claude/worktrees/
+
+# Carried over from the absorbed repo's copy of this file (#3203). It is
+# not decoration: `scratch/` arrived with that absorb and is working material
+# no build step reads, so without this line it ships to the Docker daemon on
+# every `just test-plugin` run.
+scratch/
+
+# macOS-built staged binary from `just stage-plugin` — irrelevant here, this
+# Dockerfile only ever reads from docker/testbed/.build/payload/.
+plugin/bin/
+
+# The Linux build step's own cargo target dir can run to gigabytes; only
+# docker/testbed/.build/payload/ (what the Dockerfile actually COPYs) needs
+# to reach the daemon.
+docker/testbed/.build/cargo-target/

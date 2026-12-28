@@ -1,0 +1,15 @@
+# Scoped to docker/build/Dockerfile (BuildKit resolves <dockerfile-path>.dockerignore
+# ahead of a root .dockerignore) — same convention as docker/testbed/. This
+# Dockerfile COPYs nothing from the build context (source is bind-mounted at
+# `docker run` time, not baked in at `docker build` time), so this file only
+# keeps the context tar small and fast to send to the daemon.
+target/
+.git/
+.worktrees/
+.claude/worktrees/
+plugin/bin/
+
+# Generated build/test scratch under docker/ — never needed to build this
+# image itself.
+docker/build/.build/
+docker/testbed/.build/

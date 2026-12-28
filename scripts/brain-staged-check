@@ -1,0 +1,95 @@
+#!/usr/bin/env -S python3 -B
+"""R-11 (#4642): refuse a package whose STAGED `brain` is not built from the tip it recorded.
+
+One argument: the expected full tip SHA (what `scripts/brain-source-check` printed). Checks
+`plugin/bin/brain` relative to the current directory, which `just package` runs from the
+repo root after `just stage-plugin`. A new `dist/` can land during the release build, between
+`brain-source-check` and the copy; this closes that window.
+
+Spawns `plugin/bin/brain --version` under the same empty environment as
+`scripts/brain-dist-check`, parses the trailing `(<sha>)` with that script's rule
+(`\\(([^()\\s]+)\\)\\s*$`, kept as a one-line copy rather than a shared module), and refuses
+unless the SHA is not `unknown`, is at least 7 characters, is lowercase hex, and is a prefix
+of the argument. Writes nothing.
+
+`-B`: see `scripts/brain-dist-check` (macOS's python otherwise writes a cache under HOME).
+
+Fails closed (control-integrity CI1): every error path, including an unexpected exception,
+is a refusal (exit 1) naming the expected tip. Exit 0 is reached only by the last line of
+`check()`.
+"""
+
+import os
+import re
+import stat
+import subprocess
+import sys
+
+MIN_SHA = 7
+TIMEOUT_SECONDS = 20
+BRAIN = os.path.join("plugin", "bin", "brain")
+
+
+class Refuse(Exception):
+    pass
+
+
+def check(argv):
+    if len(argv) != 2:
+        raise Refuse(f"expected exactly one argument (the full tip SHA), got {len(argv) - 1}")
+    tip = argv[1]
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tip):
+        raise Refuse(f"the argument {tip!r} is not a full lowercase hex SHA")
+
+    if not os.path.isfile(BRAIN):
+        raise Refuse(f"{BRAIN} is not a regular file (absent?)")
+    if not os.access(BRAIN, os.X_OK) or not (os.stat(BRAIN).st_mode & stat.S_IXUSR):
+        raise Refuse(f"{BRAIN} is not executable")
+    try:
+        proc = subprocess.run(
+            [os.path.abspath(BRAIN), "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            env={"PATH": "/usr/bin:/bin"},
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        raise Refuse(f"{BRAIN} --version could not run: {err}") from err
+    if proc.returncode != 0:
+        raise Refuse(f"{BRAIN} --version exited {proc.returncode}")
+    found = re.search(r"\(([^()\s]+)\)\s*$", proc.stdout.strip())
+    if not found:
+        raise Refuse(f"{BRAIN} --version printed no (<sha>): {proc.stdout.strip()!r}")
+    sha = found.group(1)
+    if sha == "unknown":
+        raise Refuse(f"{BRAIN} --version reports unknown")
+    if not re.fullmatch(r"[0-9a-f]+", sha):
+        raise Refuse(f"{BRAIN} --version SHA {sha!r} is not lowercase hex")
+    if len(sha) < MIN_SHA:
+        raise Refuse(f"{BRAIN} --version SHA {sha!r} is under {MIN_SHA} characters")
+    if not tip.startswith(sha):
+        raise Refuse(
+            f"{BRAIN} reports SHA {sha}, not a prefix of brain_tip {tip}: "
+            "dist/ changed during the build"
+        )
+    print(f"brain-staged-check: ok {BRAIN} sha {sha} prefix of {tip}")
+
+
+def main():
+    try:
+        check(sys.argv)
+    except Refuse as why:
+        print(f"brain-staged-check: REFUSED: {why}", file=sys.stderr)
+    except BaseException as err:  # noqa: BLE001 - fail closed on any error
+        print(f"brain-staged-check: REFUSED: internal error: {err!r}", file=sys.stderr)
+    else:
+        return 0
+    expected = sys.argv[1] if len(sys.argv) > 1 else "(none)"
+    print(f"  expected brain_tip: {expected}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

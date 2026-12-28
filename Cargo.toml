@@ -1,0 +1,205 @@
+[workspace]
+resolver = "3"
+members = ["cmd/puck", "cmd/check-payload-links", "cmd/check-scratch-clean", "libs/canon-decisions-core", "libs/canon-record-check-core", "libs/merge-core", "libs/upstream-core"]
+# ⛔ `check-scratch-clean` (#3379) is ALSO a BUILD-TIME maintainer tool, same
+# class as `check-payload-links` above — it never ships in `plugin/bin`, but
+# it IS a real `[[bin]]` workspace member, so it adds a THIRD stray SBOM to
+# the same `cargo cyclonedx --describe binaries` tension documented above.
+# No justfile change needed: `stage-plugin`'s SBOM step is name-keyed
+# (SHIPPED_SBOMS names puck only) and its EXIT trap already sweeps
+# every `*_bin.cdx.json` under `cmd/*` that isn't on that list, regardless of
+# how many stray ones a given run produces.
+# ⛔ `check-payload-links` (#3451) is a BUILD-TIME maintainer tool — it never
+# ships in `plugin/bin` (see the crate's own module doc) — but it IS a real
+# `[[bin]]` workspace member. MEASURED 2026-08-24: that alone makes
+# `stage-plugin`'s `cargo cyclonedx --describe binaries` emit a THIRD SBOM
+# (puck, brain, check-payload-links; brain left this workspace at #4642) with no way to scope the call down to
+# fewer than all workspace `[[bin]]` targets — no CLI flag, and a
+# `default-members` restriction was tried and measured NOT to fix it (still
+# emits 3), nor does pointing `--manifest-path` at a single member crate
+# (still resolves the whole workspace). RESOLVED, not by narrowing the
+# cyclonedx call: `stage-plugin`'s SBOM step is now NAME-keyed — it asserts
+# `puck_bin.cdx.json` by name (brain's SBOM is copied from the brain checkout's `dist/`) and moves only that
+# into `plugin/sbom/`, leaving this crate's stray SBOM for its own EXIT trap
+# to delete (see that recipe's own comment). Both `ci-plugin` and `package`
+# build this crate EXPLICITLY (`cargo build --release -p check-payload-links`)
+# rather than relying on any bare `cargo build`, so nothing here depends on
+# workspace-default scoping either way.
+
+[workspace.package]
+edition      = "2024"
+version      = "0.1.0"
+authors      = ["Peter Manahan"]
+license      = "MIT"
+rust-version = "1.94"
+publish      = false
+
+[workspace.dependencies]
+# Reference via `dep.workspace = true` in member crates. Union of the
+# requirements of the CLIs folded into this workspace: the wider requirement and
+# the unioned feature list where two differed. Storage is not pre-decided: the
+# storage choice gets reviewed against the requirements when a database is
+# actually needed (maintainer decision, 2026-08-09).
+anyhow = { version = "1", features = ["std"] }
+thiserror = "2"
+clap = { version = "4.5", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+# yaml_rust2 (the crate below): layer 2 of `canon-record-check-core`'s frontmatter reader (R11,
+# R21 of docs/specs/canon-check-records.md, #3716; Peter's ruling of
+# 2026-09-29, brain activity 5816). Exact pin: every behaviour the spec locks
+# was read in 0.13.0's source, so a bump is a re-read of R11's cited lines, not
+# a routine update. `default-features = false` drops `encoding_rs`. Green tier
+# (MIT OR Apache-2.0). Referenced from `libs/canon-record-check-core` ONLY.
+yaml-rust2 = { version = "=0.13.0", default-features = false }
+# sha2: sha256 digests (`puck retro`, hook markers, upstream-core's delta hash). Green
+# tier (MIT OR Apache-2.0), auto-proceed per the licence
+# tiers in the `dev-loop` skill.
+sha2 = "0.11"
+# ─── Absorbed 2026-08-11 (#3203) ───────────────────────────────────────────────
+# brain's closure, before brain moved to its own repository (#4642); `chrono` and
+# `walkdir` stay because other members use them. Where the two repos declared the same crate at different
+# widths the wider requirement above wins (clap 4.5 over 4, tempfile 3.10 over
+# 3) and the feature lists are unioned — that is why clap keeps `env`, which
+# brain did not ask for and does not mind.
+chrono = { version = "0.4", features = ["serde"] }
+walkdir = "2"
+# git2 (libgit2 bindings): the git library for `merge-core` (#3514).
+# ⛔ SUPERSEDES `gix` — Peter ruled 2026-09-07, mid-build: "switch to git2,
+# i won't spend a huge amount of time trying to get gix to work." `gix` and
+# `gix-worktree-state` are removed; nothing else in the workspace used them
+# (checked: `grep -rl "gix::" --include="*.rs"` matched only
+# `libs/merge-core` and `cmd/puck/merge.rs` before this swap).
+# `default-features = false`: `git2`'s own default is already empty (no
+# `ssh`/`https`/`cred` — those pull `libssh2-sys`/`openssl-sys`, transport
+# libraries this tool has no use for since R11 forbids network contact).
+# `vendored-libgit2`: without it, `libgit2-sys`'s build script tries a
+# system libgit2 via `pkg-config` FIRST and only falls back to vendoring on
+# failure (checked in `libgit2-sys`'s `build.rs`) — a build that silently
+# links whatever libgit2 happens to be on a given machine's PATH is exactly
+# the kind of non-reproducible dependency this workspace's pinned toolchain
+# is supposed to rule out. Vendoring builds libgit2 1.9.8 (bundled with
+# `libgit2-sys` 0.18.9) from C source via the `cc` crate — no `cmake`
+# needed (confirmed by a clean local build). Green tier (MIT OR
+# Apache-2.0); `cargo deny check` covers its dependency tree.
+git2 = { version = "0.21", default-features = false, features = [
+    "vendored-libgit2",
+] }
+
+# ureq: HTTPS client for `puck upstream docs` (#3336, R17, F9). `default-features
+# = false`; the feature list is deliberately NOT the crate's own `rustls`
+# convenience feature, because that one unconditionally also turns on
+# `rustls-webpki-roots`, which pulls in the `webpki-roots` crate — a DIFFERENT
+# crate from the one the ruled `deny.toml` exception below names, but the SAME
+# license (CDLA-Permissive-2.0), so it is not covered and would fail `cargo deny
+# check licenses`. `rustls-no-provider` + `_ring` gives the rustls/ring TLS
+# backend without the bundled Mozilla root store; `platform-verifier` adds
+# `rustls-platform-verifier`, the OS-native certificate verifier R17 requires —
+# it is the one crate the ruled exception (F22, activity 5479) covers, via its
+# own `webpki-root-certs` dependency (re-verified against 0.7.0's own
+# Cargo.toml: still gated under `cfg(target_arch = "wasm32")`, matching F22's
+# characterization of Warden's 0.6.2 probe).
+# ⚠ `rustls-no-provider` and `_ring` are NOT part of ureq's public feature
+# contract — the README marks `rustls-no-provider` "unstable, might change in
+# a minor version," and `_ring` is an underscore-prefixed internal feature not
+# documented at all. A `cargo update -p ureq` onto a minor that renames or
+# folds either one breaks this build silently, or worse, compiles with no
+# crypto provider. Re-check this feature list by hand against the installed
+# `ureq` version's own `Cargo.toml` on any such bump.
+ureq = { version = "3", default-features = false, features = [
+    "rustls-no-provider",
+    "_ring",
+    "platform-verifier",
+] }
+
+# ratatui: the `puck home` menu picker (#3902, R4/R13; Peter's ruling, activity
+# 7218). Pinned to the 0.30 minor. `default-features = false` drops the macros,
+# layout-cache and calendar defaults; `crossterm_0_29` is the one backend
+# feature the picker needs (it implies `crossterm` and `std`). `List` lives in
+# `ratatui-widgets`, which the crate always depends on, so no widget feature
+# exists to name. The picker reaches crossterm through `ratatui::crossterm`, so
+# crossterm is not a second direct dependency. Green tier (MIT).
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
+# libc: `kill(2)` for the R9 lock-PID liveness test and `openpty`/`setsid`/
+# `ioctl` for the R4 pty test (#3902, R13). Already in Cargo.lock through other
+# crates; this names the edge. Green tier (MIT OR Apache-2.0).
+libc = "0.2"
+
+# Test deps
+assert_cmd = "2"
+tempfile = "3.10"
+predicates = "3.1"
+
+[profile.release]
+opt-level     = 3
+lto           = "thin"
+strip         = "symbols"
+codegen-units = 1
+
+# ─── Strict clippy lint set ────────────────────────────────────────────────────
+# Source: https://emschwartz.me/your-clippy-config-should-be-stricter/
+# Applied workspace-wide; CI enforces with `-D warnings`.
+# Every member crate opts in via `[lints] workspace = true`.
+# Suppressions must use `#[expect(..., reason = "…")]`, NOT `#[allow(...)]`.
+[workspace.lints.clippy]
+
+# Panic sources ───────────────────────────────────────────────────────────────
+string_slice              = "warn"
+indexing_slicing          = "warn"
+unwrap_used               = "warn"
+expect_used               = "warn"
+panic                     = "warn"
+todo                      = "warn"
+unimplemented             = "warn"
+unreachable               = "warn"
+get_unwrap                = "warn"
+unwrap_in_result          = "warn"
+unchecked_time_subtraction = "warn"
+panic_in_result_fn        = "warn"
+
+# Discarded results and errors ────────────────────────────────────────────────
+let_underscore_future     = "warn"
+let_underscore_must_use   = "warn"
+unused_result_ok          = "warn"
+map_err_ignore            = "warn"
+assertions_on_result_states = "warn"
+
+# Locks and futures ───────────────────────────────────────────────────────────
+await_holding_lock        = "warn"
+await_holding_refcell_ref = "warn"
+large_futures             = "warn"
+# if_let_mutex is not listed: the 2024 edition's drop scope removes that deadlock.
+
+# Leaks and unsafe blocks ─────────────────────────────────────────────────────
+mem_forget                  = "warn"
+undocumented_unsafe_blocks  = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_doc      = "warn"
+unnecessary_safety_comment  = "warn"
+
+# Floats and casts ────────────────────────────────────────────────────────────
+float_cmp               = "warn"
+float_cmp_const         = "warn"
+lossy_float_literal     = "warn"
+cast_sign_loss          = "warn"
+invalid_upcast_comparisons = "warn"
+
+# Other mistakes a lint can catch ─────────────────────────────────────────────
+rc_mutex                      = "warn"
+debug_assert_with_mut_call    = "warn"
+iter_not_returning_iterator   = "warn"
+expl_impl_clone_on_copy       = "warn"
+infallible_try_from           = "warn"
+dbg_macro                     = "warn"
+
+# How a lint may be silenced ──────────────────────────────────────────────────
+# Every suppression must be `#[expect(..., reason = "…")]`, not `#[allow]`.
+allow_attributes              = "warn"
+allow_attributes_without_reason = "warn"
+
+# Left off; turn on per project ───────────────────────────────────────────────
+# arithmetic_side_effects  = "warn"  # flags every arithmetic operator; mostly noise
+# cast_possible_wrap       = "warn"  # asks for a stated bound at each such cast
+# cast_precision_loss      = "warn"  # asks for a stated bound at each such cast
+# cast_possible_truncation = "warn"  # asks for a stated bound at each such cast

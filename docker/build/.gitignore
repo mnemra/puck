@@ -1,0 +1,4 @@
+# Build output staged by `just build-linux` — the musl cargo target dir
+# (arch-pinned, rebuilt on demand). Never committed, same reasoning as
+# docker/testbed/.build/.
+.build/

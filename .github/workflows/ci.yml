@@ -1,0 +1,125 @@
+# CI for this workspace (Rust CLI + the Claude Code plugin staged
+# under `plugin/`).
+#
+# The jobs run `just` recipes rather than re-listing cargo commands, so CI and a
+# developer run the same lines. CI is WEAKER than a local `just ci`:
+#   - `rust` runs `ci-rust-hosted`: `ci-rust` without the tests that need a real
+#     `brain` (built from its own repository, which a runner has no checkout of; the
+#     recipe fails if their number is not the declared one) and without cargo-deny,
+#     which the `deny` job runs.
+#   - `case-insensitive` runs `ci-case-insensitive` on macOS: the tests that need a
+#     case-insensitive filesystem, which the Linux `rust` job ignores, and one
+#     macOS-only test.
+#   - `repo` runs `ci-repo`.
+#   - `audit` and `deny` run cargo-audit and cargo-deny.
+# Only a local `just ci` runs `ci-plugin`, `verify-smoke`, `puck floor check`
+# and the tests that need a real `brain`.
+#
+# When a new chain is added to `just ci`, add a job here that calls it, or add it to
+# the list above.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Read-only token for every job. No job here writes to the repo, a PR or a
+# check; a job that ever needs more gets its own job-level `permissions:` block
+# and says why. A fork PR runs its own copy of this file, so this default is
+# part of what bounds an outside contributor.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  rust:
+    name: rust (just ci-rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: just
+      # fmt --check, clippy -D warnings, test — `ci-rust`'s lines, without the tests that
+      # need a real `brain` and without cargo-deny (the `deny` job). The job name is a
+      # required-check name, so it keeps `just ci-rust`.
+      - run: just ci-rust-hosted
+
+  # The tests that need a case-insensitive filesystem, which Linux ignores, and
+  # one macOS-only test (`r31_...`, memory carry), which Linux does not compile.
+  # This is the only CI job that runs them. The recipe fails if any of them does
+  # not run and pass. Not part of `just ci`: `ci-rust` on macOS covers them there.
+  case-insensitive:
+    name: case-insensitive (macos)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: just
+      - run: just ci-case-insensitive
+
+  repo:
+    name: repo (just ci-repo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: just
+      # `ci-repo` runs the `puck plugin check-*` verbs (see the recipe for the
+      # list) with the other repo checks. It is called through the recipe, as
+      # this file's header requires.
+      # NOTE: `just ci-plugin` is deliberately NOT run here: it wraps
+      # `claude plugin validate --strict`, which needs the Claude Code CLI, which
+      # this job does not install, so manifest validation stays a local-only gate
+      # (`just validate`). This job is therefore weaker than
+      # `just ci` by `ci-plugin`'s checks. Do not read a green CI as a
+      # substitute for `just ci` locally.
+      - run: just ci-repo
+
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      # Prebuilt binary rather than `cargo install cargo-audit --locked`, which
+      # costs roughly five minutes of runner time on every single run.
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+  deny:
+    name: deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No `arguments:` here, and the check still covers every feature: the
+      # action's default for that input is `--all-features`. The pinned v2.1.5
+      # runs cargo-deny 0.22.2 (read from the action's Dockerfile, 2026-12-24).
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check

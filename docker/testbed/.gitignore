@@ -1,0 +1,4 @@
+# Build output staged by `just test-plugin` — the Linux cargo target dir and
+# the assembled plugin payload (arch-pinned, rebuilt on demand). Never
+# committed, same reasoning as /plugin/bin/puck in the root .gitignore.
+.build/

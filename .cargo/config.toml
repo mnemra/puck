@@ -1,0 +1,46 @@
+# Faster dev builds via lld linker.
+# lld must be installed (e.g., via llvm package).
+# On macOS: `brew install llvm` then add to PATH.
+# On Debian/Ubuntu: `apt install lld`.
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+[target.aarch64-apple-darwin]
+# lld on Apple Silicon via Homebrew llvm:
+#   brew install llvm
+#   export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+# Uncomment when lld is available:
+# rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+# Static musl targets (docker/build/), both explicit and pinned to the
+# self-contained rust-lld linker rather than the default `cc` driver.
+# Measured (dispatch 2008): rustc's default for `*-unknown-linux-musl`
+# already self-contains the musl CRT objects (no musl-tools needed), but
+# still shells out to the system `cc` as the link *driver* — which breaks
+# the moment host arch != target arch (a `cc` built for aarch64 rejects the
+# x86_64-only `-m64` flag rustc passes it: "cc: error: unrecognized
+# command-line option '-m64'"). `linker = "rust-lld"` + `linker-flavor
+# = ld.lld` + `link-self-contained = yes` route the whole link through the
+# self-contained `rust-lld` shipped in the toolchain instead (invoked
+# directly, not wrapped in a cc-style driver), so linking no longer depends
+# on — or varies with — the host's system cc/gcc. Verified by cross-linking
+# x86_64-unknown-linux-musl from an aarch64 build host and confirming the
+# result is a real static(-pie) binary (`file`/`readelf -d`/`ldd`) that
+# still runs (via the host's qemu binfmt emulation).
+#
+# Two more-obvious-looking flavors were tried and rejected — both are
+# gated behind `-Z unstable-options` on stable 1.94.1, not usable here:
+# `linker-flavor = "gnu-lld-cc"` ("the linker flavor `gnu-lld-cc` is
+# unstable") and `link-self-contained = "+linker"` ("only ... `yes`/`no`/
+# `-linker` are stable"). `ld.lld` + `yes` are the stable equivalents.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes"]
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes"]

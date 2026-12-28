@@ -1,0 +1,22 @@
+[package]
+name    = "check-scratch-clean"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "check-scratch-clean"
+path = "./main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap   = { workspace = true }
+
+[dev-dependencies]
+assert_cmd = { workspace = true }
+predicates = { workspace = true }
+tempfile   = { workspace = true }
+
+[lints]
+workspace = true
