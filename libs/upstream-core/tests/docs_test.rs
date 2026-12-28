@@ -2010,7 +2010,12 @@ fn head_message(repo: &git2::Repository) -> String {
 fn working_tree_is_clean(repo: &git2::Repository) -> bool {
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true).recurse_untracked_dirs(true);
-    repo.statuses(Some(&mut opts)).unwrap().is_empty()
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reading its own fixture; no index bytes are asserted"
+    )]
+    let statuses = repo.statuses(Some(&mut opts)).unwrap();
+    statuses.is_empty()
 }
 
 /// `git diff HEAD~1 --stat`'s file list, via `git2`: every path touched

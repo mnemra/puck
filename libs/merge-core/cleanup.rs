@@ -1395,10 +1395,11 @@ mod tests {
         fx.repo.path().join(".git").join("worktrees").join("wt")
     }
 
-    /// #4057, the defect: libgit2 1.9.7's `git_worktree_prune` reads a
-    /// NEGATIVE return from `git_worktree_is_prunable` as "prunable", so a
-    /// `locked` entry that exists but cannot be read (here, a directory)
-    /// was pruned and its tree removed. Nothing may be removed.
+    /// #4057, the defect: libgit2's `git_worktree_prune` (1.9.7 and, by its
+    /// source, 2.0.0) reads a NEGATIVE return from
+    /// `git_worktree_is_prunable` as "prunable", so a `locked` entry that
+    /// exists but cannot be read (here, a directory) was pruned and its tree
+    /// removed. Nothing may be removed.
     #[test]
     fn an_unreadable_lock_refuses_and_removes_nothing() {
         let fx = build();

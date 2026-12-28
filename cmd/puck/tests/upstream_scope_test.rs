@@ -293,7 +293,7 @@ fn separate_git_dir_main_checkout_gets_the_drift_notice() {
     let gitdir = env.root.join("sep-gitdir");
     std::fs::create_dir(&work).unwrap();
     let mut opts = git2::RepositoryInitOptions::new();
-    opts.workdir_path(&work);
+    opts.workdir_path(&work).unwrap();
     let repo = git2::Repository::init_opts(&gitdir, &opts).unwrap();
     // libgit2 records `core.worktree`; `git init --separate-git-dir` does not.
     // Drop it so the layout is the git CLI's, where the work tree is known only

@@ -417,7 +417,7 @@ fn confirm_pair(branch_fp: &Fingerprint, candidate_fp: &Fingerprint) -> PairOutc
 /// Looks up a path's RAW filemode integer in a tree, never going through
 /// `git2::DiffFile::mode()`'s panicking conversion to the `FileMode` enum
 /// (L-B, `#3704` round 4: `DiffFile::mode()` panics on a raw mode it does
-/// not recognise — `git2` 0.21, `src/diff.rs:648`, `panic!("unknown mode:
+/// not recognise — `git2` 0.22.0, `src/diff.rs:606`, `panic!("unknown mode:
 /// {}", mode)` — reachable from a hand-constructed or otherwise
 /// non-standard tree entry such as `100600`, and `DiffFile` exposes no
 /// safe raw accessor of its own). `Tree::get_path` plus

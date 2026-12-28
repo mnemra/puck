@@ -451,7 +451,7 @@ impl Home {
     /// is then confirmed by git itself.
     ///
     /// ⚠ A narrow, documented exception to libgit2-only (lead decision on #3902, activity 7290 Q1, not Peter's):
-    /// libgit2 1.9.8 ranks `info/exclude` above a `.gitignore` negation
+    /// libgit2 2.0.0 ranks `info/exclude` above a `.gitignore` negation
     /// (`!/.home-worktrees.toml`), where git ranks the `.gitignore` above it,
     /// so libgit2 alone calls a file ignored that git lists as untracked — a
     /// dirty primary that blocks `package` and `land`. `git check-ignore -q

@@ -79,11 +79,11 @@ walkdir = "2"
 # failure (checked in `libgit2-sys`'s `build.rs`) — a build that silently
 # links whatever libgit2 happens to be on a given machine's PATH is exactly
 # the kind of non-reproducible dependency this workspace's pinned toolchain
-# is supposed to rule out. Vendoring builds libgit2 1.9.8 (bundled with
-# `libgit2-sys` 0.18.9) from C source via the `cc` crate — no `cmake`
+# is supposed to rule out. Vendoring builds libgit2 2.0.0 (bundled with
+# `libgit2-sys` 0.19.0) from C source via the `cc` crate — no `cmake`
 # needed (confirmed by a clean local build). Green tier (MIT OR
 # Apache-2.0); `cargo deny check` covers its dependency tree.
-git2 = { version = "0.21", default-features = false, features = [
+git2 = { version = "0.22", default-features = false, features = [
     "vendored-libgit2",
 ] }
 

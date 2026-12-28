@@ -467,7 +467,7 @@ mod tests {
 /// ```compile_fail
 /// let _ = merge_core::refs::ResolvedRef {
 ///     full_name: "refs/heads/main".to_string(),
-///     target: git2::Oid::zero(),
+///     target: git2::Oid::ZERO_SHA1,
 /// };
 /// ```
 #[cfg(doctest)]

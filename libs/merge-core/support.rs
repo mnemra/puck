@@ -4,21 +4,48 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{MergeError, op_err};
 
+/// The door to a status. libgit2 otherwise refreshes stale stat information in
+/// the index file from one, and a `puck merge` refusal and `puck status` R1 both
+/// depend on the file being left alone, so this turns that off whatever `opts`
+/// says. `clippy.toml` disallows the direct call.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this wrapper sets update_index(false)"
+)]
+pub fn statuses<'repo>(
+    repo: &'repo git2::Repository,
+    opts: &mut git2::StatusOptions,
+) -> Result<git2::Statuses<'repo>, git2::Error> {
+    opts.update_index(false);
+    repo.statuses(Some(opts))
+}
+
+/// [`statuses`]' counterpart for the tree-to-working-directory diff.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this wrapper sets update_index(false)"
+)]
+pub(crate) fn diff_tree_to_workdir_with_index<'repo>(
+    repo: &'repo git2::Repository,
+    tree: &git2::Tree<'_>,
+    opts: &mut git2::DiffOptions,
+) -> Result<git2::Diff<'repo>, git2::Error> {
+    opts.update_index(false);
+    repo.diff_tree_to_workdir_with_index(Some(tree), Some(opts))
+}
+
 /// The number of entries `git status --porcelain` would print: untracked
 /// files count as dirt, ignored files do not. `git2::StatusOptions`
 /// defaults to excluding untracked files, so `include_untracked(true)` is
 /// load-bearing — every cleanliness guard in this crate (the primary
 /// checkout, a branch's linked worktree) needs untracked content to count.
-/// Read-only: no `update_index`, so the index file is never rewritten
-/// (`puck status` R1 depends on that).
+/// Read-only: it goes through [`statuses`].
 pub fn dirty_count(repo: &git2::Repository) -> Result<usize, MergeError> {
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true)
         .include_ignored(false)
         .recurse_untracked_dirs(true);
-    let statuses = repo
-        .statuses(Some(&mut opts))
-        .map_err(op_err("reading repository status"))?;
+    let statuses = statuses(repo, &mut opts).map_err(op_err("reading repository status"))?;
     Ok(statuses.len())
 }
 
@@ -126,6 +153,65 @@ mod tests {
         let dir = init_repo();
         let repo = git2::Repository::open(dir.path()).unwrap();
         assert!(is_clean(&repo).unwrap());
+    }
+
+    /// A repository with one committed, unchanged file whose cached stat in
+    /// the index is stale.
+    fn stale_index_repo() -> TempDir {
+        let dir = init_repo();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "a\n").unwrap();
+        git_fixture(dir.path(), &["add", "a.txt"]);
+        git_fixture(dir.path(), &["commit", "-q", "-m", "a"]);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        dir
+    }
+
+    /// libgit2 2.0 refreshes a stale index entry from a status by default.
+    /// A refusal built on [`dirty_count`] promises the index file is untouched.
+    #[test]
+    fn dirty_count_leaves_a_stale_index_untouched() {
+        let dir = stale_index_repo();
+        let index = dir.path().join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        assert_eq!(dirty_count(&repo).unwrap(), 0);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+
+        // Positive control: the same fixture does get rewritten by a status
+        // left at the library's default, so the assertion above can fail.
+        #[expect(clippy::disallowed_methods, reason = "the control needs the default")]
+        let _refreshing = repo.statuses(None).unwrap();
+        assert_ne!(std::fs::read(&index).unwrap(), before);
+    }
+
+    /// The same for the tree-to-working-directory diff and its wrapper.
+    #[test]
+    fn workdir_diff_leaves_a_stale_index_untouched() {
+        let dir = stale_index_repo();
+        let index = dir.path().join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        let mut opts = git2::DiffOptions::new();
+        let diff = diff_tree_to_workdir_with_index(&repo, &tree, &mut opts).unwrap();
+        assert_eq!(diff.deltas().len(), 0);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+
+        // Positive control: the same call left at the library's default does
+        // rewrite this index.
+        #[expect(clippy::disallowed_methods, reason = "the control needs the default")]
+        let _refreshing = repo
+            .diff_tree_to_workdir_with_index(Some(&tree), None)
+            .unwrap();
+        assert_ne!(std::fs::read(&index).unwrap(), before);
     }
 
     /// ⛔ The seeded violation this guard exists for: `git2::Repository::is_dirty`

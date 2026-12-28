@@ -127,6 +127,10 @@ pub(crate) const OPERATIONAL_FAILURE_EXIT_CODE: i32 = 3;
 
 fn main() {
     let cli = Cli::parse();
+    if let Err(err) = refuse_newer_repository_formats() {
+        eprintln!("Error: restricting libgit2's repository formats: {err}");
+        std::process::exit(OPERATIONAL_FAILURE_EXIT_CODE);
+    }
     // R-19: after parsing, so clap has already answered `--help` and `--version`.
     // A panic inside the verdict read is caught by the gate; the default hook would still
     // print its message, and R-19's refusal is one line.
@@ -149,6 +153,18 @@ fn main() {
         }
     };
     std::process::exit(exit_code);
+}
+
+/// libgit2 2.0 opens SHA-256 and reftable repositories; 1.9 refused both, and
+/// nothing in `puck` was written for either (object ids are hashed and parsed as
+/// SHA-1; refs are assumed to be the files backend). With the two extensions
+/// disabled, opening a `repositoryformatversion = 1` repository that names
+/// either is refused, an explicit `objectformat = sha1` included, which 1.9
+/// accepted. Version 0 skips the extension check, as in 1.9.8.
+fn refuse_newer_repository_formats() -> Result<(), git2::Error> {
+    // SAFETY: `set_extensions` writes a libgit2 global without a lock. This is
+    // `main`, before any thread is started and before any repository is opened.
+    unsafe { git2::opts::set_extensions(&["!objectformat", "!refstorage"]) }
 }
 
 /// Runs the selected subcommand, returning the process exit code. `main`

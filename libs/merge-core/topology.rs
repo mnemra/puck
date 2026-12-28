@@ -644,7 +644,6 @@ fn rewrites_in(rows: &[ConfigRow]) -> Vec<Rewrite<'_>> {
 /// was read at; it ranks above the rest so the match stays total.
 fn level_rank(level: git2::ConfigLevel) -> (u8, &'static str) {
     match level {
-        git2::ConfigLevel::ProgramData => (1, "programdata"),
         git2::ConfigLevel::System => (2, "system"),
         git2::ConfigLevel::XDG => (3, "xdg"),
         git2::ConfigLevel::Global => (4, "global"),
