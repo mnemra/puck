@@ -830,10 +830,7 @@ fn linked_worktrees(cwd: &Path) -> Result<Linked, String> {
         .map_err(|e| format!("could not list worktrees: {e}"))?;
     let mut paths = Vec::new();
     for name in names.iter() {
-        let Some(name) = name.map_err(|_bytes| "a worktree name is not valid UTF-8".to_owned())?
-        else {
-            return Err("a worktree name is missing".to_owned());
-        };
+        let name = name.map_err(|e| format!("a worktree name is not valid UTF-8: {e}"))?;
         let wt = repo
             .find_worktree(name)
             .map_err(|e| format!("could not read worktree {name:?}: {e}"))?;

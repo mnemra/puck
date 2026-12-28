@@ -10,14 +10,14 @@
 //! BEFORE calling this (R28 order). If checkout's baseline were `HEAD`,
 //! diffing the target against itself would find nothing to do and this
 //! would silently no-op, leaving the working tree at the OLD tip. It
-//! isn't: the on-disk index is untouched since preflight's clean-check
-//! (nothing between preflight and this call writes to it), so it still
-//! reflects `prev_base` and serves as the correct baseline for real. THIS
-//! ONLY HOLDS if nothing in the call sequence writes to the primary's
-//! index between preflight and this function — a future change that adds
-//! such a write would silently break every deletion this function is
-//! responsible for, with no compiler or test signal short of the exact
-//! scenario in this crate's `land::tests`.
+//! isn't: the on-disk index's entries are unchanged since preflight's
+//! clean-check, so they still reflect `prev_base` and serve as the correct
+//! baseline for real. THIS ONLY HOLDS if nothing changes the primary
+//! index's ENTRIES between preflight and the checkout. The one permitted
+//! write is this function's own rewrite, which drops extensions and keeps
+//! every entry. A future change that alters the entries would silently break
+//! every deletion this function is responsible for, with no compiler or test
+//! signal short of the exact scenario in this crate's `land::tests`.
 //!
 //! R41 (path safety) is inherited from the library for this half: probed
 //! directly (a hand-rolled tree object bypassing `TreeBuilder`'s own
@@ -28,13 +28,71 @@
 
 use crate::error::MergeError;
 
+/// Rewrites `repo`'s index file without the extensions libgit2 does not parse.
+///
+/// libgit2 2.0 keeps a raw copy of an optional extension it does not know and
+/// writes it back unchanged. Some (`FSMN`, `UNTR`, `IEOT`, `EOIE`) describe
+/// entries by position or offset, so one carried over a checkout no longer
+/// matches the entries, and git can abort on the file. `git2` wraps no way to
+/// remove one, but clearing an index drops them all: collect the entries,
+/// clear, add them back, write.
+///
+/// The work is done on a private [`git2::Index`], not the repository's cached
+/// one, so a failure up to and including the write leaves the file and `repo`'s
+/// view of it unchanged; the write replaces the file by rename. A failure to
+/// restore the mtime comes after that, with the file already replaced. The tree
+/// cache and the resolve-undo records go too. A missing index file has nothing
+/// to drop.
+fn drop_unparsed_index_extensions(repo: &git2::Repository) -> Result<(), String> {
+    let cached = repo
+        .index()
+        .map_err(|e| format!("opening the index: {e}"))?;
+    let path = cached.path().ok_or("the index has no file")?;
+    // The index file's mtime is what makes git re-read a file changed in the
+    // same instant as its entry was recorded, so the rewrite keeps it.
+    let written_at = match std::fs::metadata(path).and_then(|metadata| metadata.modified()) {
+        Ok(time) => time,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("reading the index file's time: {e}")),
+    };
+
+    let mut index = git2::Index::open(path).map_err(|e| format!("reading the index: {e}"))?;
+    let entries: Vec<git2::IndexEntry> = index.iter().collect();
+    index
+        .clear()
+        .map_err(|e| format!("clearing the index: {e}"))?;
+    for entry in &entries {
+        index
+            .add(entry)
+            .map_err(|e| format!("re-adding an index entry: {e}"))?;
+    }
+    // `add` replaces whatever collides with the new entry, so count them.
+    if index.len() != entries.len() {
+        return Err(format!(
+            "rebuilding the index kept {} of {} entries",
+            index.len(),
+            entries.len()
+        ));
+    }
+    index
+        .write()
+        .map_err(|e| format!("writing the index: {e}"))?;
+
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(written_at))
+        .map_err(|e| format!("restoring the index file's time: {e}"))
+}
+
 /// Syncs `repo`'s primary checkout to `delivery`'s tree and verifies the
 /// result by reading the repository back.
 ///
 /// # Errors
 ///
 /// [`MergeError::CheckoutSyncFailed`] if the checkout call itself fails,
-/// or if the post-sync self-check finds `HEAD`/index/workdir don't
+/// if the index cannot be rewritten without the extensions libgit2 does not
+/// parse, or if the post-sync self-check finds `HEAD`/index/workdir don't
 /// actually match `delivery`.
 pub fn sync(repo: &git2::Repository, delivery: git2::Oid) -> Result<(), MergeError> {
     let fail = |reason: String| MergeError::CheckoutSyncFailed { reason };
@@ -48,6 +106,13 @@ pub fn sync(repo: &git2::Repository, delivery: git2::Oid) -> Result<(), MergeErr
 
     let mut opts = git2::build::CheckoutBuilder::new();
     opts.force();
+    // Before the checkout, so that a rewrite that fails or is cut short stops
+    // the sync while the index still matches the working tree. The checkout's
+    // deletions come from the index's entries, which the rewrite keeps; it
+    // reloads the changed file, so the dropped extensions do not come back.
+    // Gap: another git process with fsmonitor on could write `FSMN` back
+    // between the rewrite and the checkout's read.
+    drop_unparsed_index_extensions(repo).map_err(fail)?;
     repo.checkout_tree(tree.as_object(), Some(&mut opts))
         .map_err(|e| fail(format!("checkout_tree: {e}")))?;
 
@@ -76,8 +141,7 @@ pub fn sync(repo: &git2::Repository, delivery: git2::Oid) -> Result<(), MergeErr
     diff_opts
         .include_untracked(true)
         .recurse_untracked_dirs(true);
-    let diff = repo
-        .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut diff_opts))
+    let diff = crate::support::diff_tree_to_workdir_with_index(repo, &tree, &mut diff_opts)
         .map_err(|e| fail(format!("post-sync diff: {e}")))?;
     let delta_count = diff.deltas().len();
     if delta_count != 0 {
@@ -171,6 +235,242 @@ mod tests {
             "B\n"
         );
         let _ = c1;
+    }
+
+    /// Runs `git` and returns its exit success and combined output.
+    fn git_output(dir: &Path, args: &[&str]) -> (bool, String) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    }
+
+    /// Appends optional extensions to the index file. The trailing checksum is
+    /// written as zeros, which git and libgit2 accept (`index.skipHash`).
+    fn append_index_extensions(index: &Path, extensions: &[(&[u8; 4], Vec<u8>)]) {
+        let mut bytes = std::fs::read(index).unwrap();
+        bytes.truncate(bytes.len() - 20);
+        for (signature, body) in extensions {
+            bytes.extend_from_slice(*signature);
+            bytes.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+            bytes.extend_from_slice(body);
+        }
+        bytes.extend_from_slice(&[0; 20]);
+        std::fs::write(index, bytes).unwrap();
+    }
+
+    /// An `FSMN` (version 2) body whose dirty bitmap marks the entry at
+    /// `position`, which must be below 64.
+    fn fsmonitor_extension_marking(position: u32) -> Vec<u8> {
+        let mut body = 2u32.to_be_bytes().to_vec();
+        body.extend_from_slice(b"token\0");
+        // EWAH: bit size, word count, one run-length word announcing one
+        // literal word, the literal word, the run-length word's position.
+        let mut bitmap = (position + 1).to_be_bytes().to_vec();
+        bitmap.extend_from_slice(&2u32.to_be_bytes());
+        bitmap.extend_from_slice(&(1u64 << 33).to_be_bytes());
+        bitmap.extend_from_slice(&(1u64 << position).to_be_bytes());
+        bitmap.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&u32::try_from(bitmap.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(&bitmap);
+        body
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    /// R29: the synced index carries no extension libgit2 does not parse. An
+    /// `FSMN` bitmap is keyed by entry position, so one carried over a delivery
+    /// that deletes files makes git abort on the primary checkout.
+    #[test]
+    fn sync_drops_unparsed_index_extensions_so_git_can_read_a_shrunken_index() {
+        let dir = TempDir::new().unwrap();
+        git_fixture(dir.path(), &["init", "-q", "-b", "main"]);
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.path().join(name), "x\n").unwrap();
+        }
+        git_fixture(dir.path(), &["add", "."]);
+        git_fixture(dir.path(), &["commit", "-q", "-m", "c1 #1"]);
+        git_fixture(dir.path(), &["checkout", "-q", "-b", "side"]);
+        git_fixture(dir.path(), &["rm", "-q", "a.txt", "b.txt"]);
+        git_fixture(dir.path(), &["commit", "-q", "-m", "c2 #1"]);
+        git_fixture(dir.path(), &["checkout", "-q", "main"]);
+
+        let index = dir.path().join(".git/index");
+        append_index_extensions(
+            &index,
+            &[
+                (b"FSMN", fsmonitor_extension_marking(2)),
+                (b"ZZZZ", b"opaque".to_vec()),
+            ],
+        );
+        // Control: the hand-built index is one git reads before the delivery.
+        let (ok, text) = git_output(dir.path(), &["ls-files"]);
+        assert!(ok, "fixture index is unreadable: {text}");
+
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let delivery = repo
+            .find_reference("refs/heads/side")
+            .unwrap()
+            .target()
+            .unwrap();
+        repo.find_reference("refs/heads/main")
+            .unwrap()
+            .set_target(delivery, "test: land")
+            .unwrap();
+
+        sync(&repo, delivery).unwrap();
+
+        // Read before any git call: `git status` rewrites the index and drops
+        // both extensions itself.
+        let bytes = std::fs::read(&index).unwrap();
+        assert!(!contains(&bytes, b"FSMN"), "FSMN survived the sync");
+        assert!(!contains(&bytes, b"ZZZZ"), "ZZZZ survived the sync");
+        let (ok, text) = git_output(dir.path(), &["ls-files"]);
+        assert!(ok, "git ls-files failed after sync: {text}");
+        let (ok, text) = git_output(dir.path(), &["status", "--porcelain"]);
+        assert!(ok, "git status failed after sync: {text}");
+        assert_eq!(text, "");
+    }
+
+    /// The rewrite changes no entry: cached stat data, mode, object id, the
+    /// assume-unchanged and skip-worktree bits, the on-disk version and the
+    /// file's own mtime all survive.
+    #[test]
+    fn rewriting_the_index_keeps_every_entry_the_version_and_the_mtime() {
+        let dir = TempDir::new().unwrap();
+        git_fixture(dir.path(), &["init", "-q", "-b", "main"]);
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        for name in ["plain", "assumed", "skipped", "d/nested"] {
+            std::fs::write(dir.path().join(name), "x\n").unwrap();
+        }
+        std::fs::write(dir.path().join("run"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            dir.path().join("run"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("plain", dir.path().join("link")).unwrap();
+        git_fixture(dir.path(), &["add", "."]);
+        git_fixture(dir.path(), &["update-index", "--index-version", "4"]);
+        git_fixture(
+            dir.path(),
+            &["update-index", "--assume-unchanged", "assumed"],
+        );
+        git_fixture(dir.path(), &["update-index", "--skip-worktree", "skipped"]);
+        let index = dir.path().join(".git/index");
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let listing = || {
+            let (ok, text) =
+                git_output(dir.path(), &["ls-files", "--stage", "--debug", "-t", "-v"]);
+            assert!(ok, "{text}");
+            text
+        };
+        let before = listing();
+
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        drop_unparsed_index_extensions(&repo).unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&index).unwrap().modified().unwrap(),
+            mtime
+        );
+        assert_eq!(std::fs::read(&index).unwrap()[4..8], 4u32.to_be_bytes());
+        assert_eq!(listing(), before);
+    }
+
+    /// A rewrite that cannot finish leaves the index file as it was.
+    #[test]
+    fn a_failed_index_rewrite_leaves_the_file_as_it_was() {
+        let (dir, _c1, _c2) = build_with_pending_delivery();
+        let index = dir.path().join(".git/index");
+        append_index_extensions(&index, &[(b"ZZZZ", b"opaque".to_vec())]);
+        let before = std::fs::read(&index).unwrap();
+        std::fs::write(dir.path().join(".git/index.lock"), "").unwrap();
+
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let reason = drop_unparsed_index_extensions(&repo).unwrap_err();
+
+        assert!(reason.starts_with("writing the index"), "{reason}");
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+    }
+
+    /// The rewrite comes before the checkout: one that fails leaves the working
+    /// tree and the index as the sync found them.
+    #[test]
+    fn sync_stops_before_the_checkout_when_the_index_cannot_be_rewritten() {
+        let (dir, _c1, c2) = build_with_pending_delivery();
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        repo.find_reference("refs/heads/main")
+            .unwrap()
+            .set_target(c2, "test: land")
+            .unwrap();
+        let index = dir.path().join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        std::fs::write(dir.path().join(".git/index.lock"), "").unwrap();
+
+        let err = sync(&repo, c2).unwrap_err();
+
+        let MergeError::CheckoutSyncFailed { reason } = err else {
+            panic!("expected CheckoutSyncFailed, got {err:?}");
+        };
+        assert!(reason.starts_with("writing the index"), "{reason}");
+        assert!(dir.path().join("a.txt").exists(), "a.txt was deleted");
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+    }
+
+    /// A trunk with an empty tree can be clean with no index file at all.
+    #[test]
+    fn sync_succeeds_when_there_is_no_index_file() {
+        let dir = TempDir::new().unwrap();
+        git_fixture(dir.path(), &["init", "-q", "-b", "main"]);
+        git_fixture(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "c1 #1"],
+        );
+        git_fixture(dir.path(), &["checkout", "-q", "-b", "side"]);
+        std::fs::write(dir.path().join("c.txt"), "C\n").unwrap();
+        git_fixture(dir.path(), &["add", "c.txt"]);
+        git_fixture(dir.path(), &["commit", "-q", "-m", "c2 #1"]);
+        git_fixture(dir.path(), &["checkout", "-q", "main"]);
+        let index = dir.path().join(".git/index");
+        match std::fs::remove_file(&index) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{e}"),
+            _ => {}
+        }
+
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        assert!(crate::support::is_clean(&repo).unwrap(), "control: clean");
+        let delivery = repo
+            .find_reference("refs/heads/side")
+            .unwrap()
+            .target()
+            .unwrap();
+        repo.find_reference("refs/heads/main")
+            .unwrap()
+            .set_target(delivery, "test: land")
+            .unwrap();
+        assert!(!index.exists(), "control: no index file before the sync");
+
+        sync(&repo, delivery).unwrap();
+
+        assert!(dir.path().join("c.txt").exists(), "c.txt must be created");
     }
 
     #[test]

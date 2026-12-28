@@ -172,6 +172,123 @@ fn assert_unchanged(before: &Snapshot, repo: &Path, branch: &str) {
     );
 }
 
+/// Makes the index's cached stat for `file` stale without changing content.
+fn make_stale(file: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+        .unwrap();
+}
+
+/// The bytes of the index of the working tree at `dir`. Read without running
+/// `git status`, which would itself rewrite a stale index.
+fn index_bytes(dir: &Path) -> Vec<u8> {
+    let path = git_out(dir, &["rev-parse", "--git-path", "index"]);
+    std::fs::read(dir.join(path)).unwrap()
+}
+
+/// A refusal changes no index file, stale stat information included: libgit2
+/// 2.0 refreshes it from a status unless told not to. One run per status a
+/// refusal reads: the primary's, `land`'s of the branch's worktree, and
+/// `delete-worktree`'s content scan.
+#[test]
+fn a_refusal_leaves_stale_index_files_byte_identical() {
+    let fx = new_repo();
+    std::fs::write(fx.repo_path().join("a.txt"), "a\n").unwrap();
+    git_fixture(fx.repo_path(), &["add", "a.txt"]);
+    git_fixture(fx.repo_path(), &["commit", "-q", "-m", "a #1"]);
+    let wt = branch_with_worktree(&fx, "feat", "wt");
+    commit_empty(&wt, "feat: x #1");
+    let detached = fx.wt("det");
+    git_fixture(
+        fx.repo_path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            detached.to_str().unwrap(),
+        ],
+    );
+    let repo = fx.repo_path().to_str().unwrap().to_owned();
+    let trees = [fx.repo_path(), wt.as_path(), detached.as_path()];
+
+    let refused = |verb: &str, target: [&str; 2], identifier: &str| {
+        for tree in trees {
+            make_stale(&tree.join("a.txt"));
+        }
+        let before = trees.map(index_bytes);
+        let assert = puck()
+            .args(["merge", verb, "--repo", &repo])
+            .args(target)
+            .assert()
+            .code(1);
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(stderr.starts_with(identifier), "{verb}: {stderr}");
+        assert_eq!(trees.map(index_bytes), before, "{verb}: {identifier}");
+    };
+
+    std::fs::write(fx.repo_path().join("dirt"), "x").unwrap();
+    refused("land", ["--branch", "feat"], "primary-dirty:");
+    std::fs::remove_file(fx.repo_path().join("dirt")).unwrap();
+
+    std::fs::write(wt.join("notes.md"), "x").unwrap();
+    refused("land", ["--branch", "feat"], "worktree-dirty:");
+
+    std::fs::write(detached.join("lesson.md"), "x").unwrap();
+    refused(
+        "delete-worktree",
+        ["--worktree", detached.to_str().unwrap()],
+        "worktree-not-landed:",
+    );
+}
+
+/// libgit2 2.0 opens SHA-256 and reftable repositories, which 1.9 refused.
+/// Nothing here was written for either, so `puck` goes on refusing them by
+/// disabling both extensions, which also refuses an explicit SHA-1.
+#[test]
+fn a_repository_naming_objectformat_or_refstorage_is_refused() {
+    for extension in [
+        "objectformat = sha256",
+        "objectformat = sha1",
+        "refstorage = reftable",
+    ] {
+        let fx = new_repo();
+        let wt = branch_with_worktree(&fx, "feat", "wt");
+        commit_empty(&wt, "feat: x #1");
+        let main_ref = fx.repo_path().join(".git/refs/heads/main");
+        let before = (
+            std::fs::read(&main_ref).unwrap(),
+            index_bytes(fx.repo_path()),
+        );
+        let config = fx.repo_path().join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[core]\n\trepositoryformatversion = 1\n[extensions]\n\t{extension}\n"
+        ));
+        std::fs::write(&config, text).unwrap();
+
+        let assert = puck()
+            .args(["merge", "land", "--repo", fx.repo_path().to_str().unwrap()])
+            .args(["--branch", "feat"])
+            .assert()
+            .code(2);
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(
+            stderr.starts_with("not-a-repository:"),
+            "{extension}: {stderr}"
+        );
+        assert_eq!(std::fs::read(&main_ref).unwrap(), before.0, "{extension}");
+        assert_eq!(
+            std::fs::read(fx.repo_path().join(".git/index")).unwrap(),
+            before.1,
+            "{extension}"
+        );
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // R1 — command surface
 // ═══════════════════════════════════════════════════════════════════════

@@ -11,6 +11,8 @@
 //! control, and a deny whose stdout write fails exits 2 with the reason on stderr (a block
 //! per `hooks.md`) rather than 0 — see `hook_resume.rs`. Every other path of those verbs,
 //! and every other verb, still exits 0.
+//! One failure precedes this group and is outside all of the above: `main` restricts libgit2's
+//! repository formats before any command runs, and exits 3 if that call errors.
 //! ⚠ clap itself exits 2 on a usage error, before this code runs; the only
 //! cover for a misspelt verb in a registration is `scripts/check-hooks.py`
 //! running the exact registered argv.

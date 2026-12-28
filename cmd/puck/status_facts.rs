@@ -8,7 +8,7 @@
 //! sanitizer and `short`) and `home` (`parse_lock_pid` and `SystemLiveness`, called, not
 //! moved).
 //!
-//! Read-only (R1). git is read through libgit2 with no `update_index`, so no index is
+//! Read-only (R1). git is read through libgit2 with `update_index(false)`, so no index is
 //! refreshed and no `index.lock` is taken; the registration files are read, never opened
 //! for write.
 
@@ -153,8 +153,7 @@ fn main_dirty(repo: &git2::Repository) -> Result<usize, Unmeasured> {
         .include_ignored(false)
         .include_unreadable(true)
         .recurse_untracked_dirs(true);
-    let count = repo
-        .statuses(Some(&mut opts))
+    let count = merge_core::support::statuses(repo, &mut opts)
         .map_err(|e| fail("reading the primary's status", &e))?
         .len();
     let root = repo.workdir().ok_or_else(|| {

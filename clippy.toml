@@ -6,3 +6,16 @@ allow-panic-in-tests            = true
 allow-unwrap-in-tests           = true
 allow-expect-in-tests           = true
 allow-dbg-in-tests              = true
+
+# libgit2 2.0 rewrites stale stat data into the index file from a status or a
+# working-directory diff, unless update_index(false) is set. `merge_core::support`
+# holds the calls that set it; a direct call elsewhere fails the lint.
+# `Repository::describe` runs a status of its own and takes no such option.
+disallowed-methods = [
+    { path = "git2::Repository::statuses", reason = "use merge_core::support::statuses" },
+    { path = "git2::Repository::diff_tree_to_workdir_with_index", reason = "add or export a wrapper in merge_core::support; the one there is crate-private" },
+    # A precaution: libgit2 2.0.0 forces this one to GIT_INDEX_UPDATE_NONE, so it cannot rewrite the index.
+    { path = "git2::Repository::diff_tree_to_workdir", reason = "add a wrapper in merge_core::support that sets update_index(false)" },
+    { path = "git2::Repository::diff_index_to_workdir", reason = "add a wrapper in merge_core::support that sets update_index(false)" },
+    { path = "git2::Repository::describe", reason = "its status rewrites the index; describe a commit object instead (git2::Object::describe)" },
+]

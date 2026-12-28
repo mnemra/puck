@@ -115,7 +115,6 @@ pub fn registered_names(repo: &git2::Repository) -> Result<Vec<String>, MergeErr
         .map_err(op_err("enumerating linked worktrees"))?
         .iter()
         .flatten()
-        .flatten()
         .map(str::to_string)
         .collect();
     let dir = repo.commondir().join("worktrees");
@@ -368,8 +367,9 @@ pub fn read_lock_entry(registration: &std::path::Path) -> LockEntry {
 }
 
 /// ⛔ **#4057 — fails closed on the worktree's lock.** Re-read immediately
-/// before any removal (libgit2 1.9.7 read an unreadable lock as "prunable";
-/// the removal is tool code now, so this guard is the only lock check).
+/// before any removal (libgit2's prune reads an unreadable lock as "prunable",
+/// in 1.9.7 and, by its source, 2.0.0; the removal is tool code now, so this
+/// guard is the only lock check).
 /// Built on [`read_lock_entry`]: absent passes, present refuses as
 /// `worktree-locked`, unreadable as `worktree-lock-unreadable`. Both are exit
 /// 3 and nothing has been touched when either refuses

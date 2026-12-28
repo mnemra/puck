@@ -953,8 +953,7 @@ fn scan_working_tree<I: Instruments>(
         .renames_head_to_index(false)
         .renames_index_to_workdir(false)
         .exclude_submodules(false);
-    let statuses = wt_repo
-        .statuses(Some(&mut so))
+    let statuses = crate::support::statuses(&wt_repo, &mut so)
         .map_err(op_err("reading the worktree's status"))?;
     for s in statuses.iter() {
         let path = s

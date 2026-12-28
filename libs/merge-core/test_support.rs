@@ -30,7 +30,7 @@ pub(crate) fn empty_home() -> &'static Path {
         .path()
 }
 
-/// Points libgit2's global, XDG, system and program-data search paths at an
+/// Points libgit2's global, XDG and system search paths at an
 /// empty directory, once per process. Must run before the fixture's first
 /// library call.
 pub(crate) fn isolate() {
@@ -39,7 +39,6 @@ pub(crate) fn isolate() {
             git2::ConfigLevel::Global,
             git2::ConfigLevel::XDG,
             git2::ConfigLevel::System,
-            git2::ConfigLevel::ProgramData,
         ] {
             // SAFETY: `set_search_path` mutates libgit2's process-global
             // search-path table. It is called exactly once, under `Once`,

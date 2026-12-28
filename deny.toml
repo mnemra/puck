@@ -62,7 +62,6 @@ unmaintained = "all"
 unsound = "all"
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no fixed version; replacement parked as #4834, ignore added 2026-11-18 under #4833. Remove with chrono." },
-    { id = "RUSTSEC-2026-0706", reason = "git2 0.21 DiffBinaryFile::data() UB; no call site. Fix is git2 0.22 (API break, libgit2 2.0). Remove with that upgrade (#5120)." },
 ]
 # R13 (#3902): explicit, because cargo-deny's default for a yanked crate was not
 # verified. A yank is a maintainer saying "do not use this version".
