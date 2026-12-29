@@ -135,6 +135,24 @@ check "Google refresh token"     1 google-refresh-token            "$S_GRT" "rt 
 check "Google access token"      1 google-access-token             "$S_GAT" "at $S_GAT"
 check "ops_ service-account token" 1 ops-service-account-token "$S_OPS" "t $S_OPS"
 
+# The anchored prefixes must also match straight after an escape written out in text, as in a JSON
+# string or a URL: the escape's last character (a letter or a digit) is not part of an identifier.
+for e in bsn bsr bst pct pctlc uni uniamp; do
+  case $e in
+    bsn) esc='\n'; label='a literal backslash-n' ;;
+    bsr) esc='\r'; label='a literal backslash-r' ;;
+    bst) esc='\t'; label='a literal backslash-t' ;;
+    pct) esc='%3D'; label='%3D' ;;
+    pctlc) esc='%0a'; label='%0a' ;;
+    uni) esc='\u003d'; label='a literal backslash-u003d' ;;
+    uniamp) esc='\u0026'; label='a literal backslash-u0026' ;;
+  esac
+  check "Stripe live prefix after $label"   1 stripe-key-prefix    "$S_SKL" "key x$esc$S_SKL"
+  check "Slack token prefix after $label"   1 slack-token-prefix   "$S_XB"  "tok x$esc$S_XB"
+  check "Google refresh token after $label" 1 google-refresh-token "$S_GRT" "rt x$esc$S_GRT"
+  check "Google access token after $label"  1 google-access-token  "$S_GAT" "at x$esc$S_GAT"
+done
+
 # the secret on a LATER line of a multi-line message, after a blank line
 check "secret in the message body" 1 aws-access-key "$S_AWS" "subject
 
@@ -162,6 +180,17 @@ check "OpenSSH BEGIN, a body, END on one line refused" 1 private-key-header "$S_
 check "a lone OpenSSH BEGIN label refused" 1 private-key-header "$S_OBEG" "k=$S_OBEG"
 check "RSA labels adjacent are refused" 1 private-key-header "$S_PEM" "$S_PEM$S_REND"
 check "lookalikes accepted"      0 - - "rename task_live_run and ops_pipeline_config_name"
+# the same lookalikes straight after an escape, where the text is not a token; then an n, r, t or 3D
+# with no backslash or percent sign before it, which is an ordinary part of an identifier
+near=""
+for esc in '\n' '\r' '\t' '%3D'; do
+  near="$near x${esc}task_live_x x${esc}task_test_x x${esc}risk_test_x x${esc}fooxoxb-x x${esc}foo1//0$Z36 x${esc}maya29.$Z36"
+done
+# a backslash before a letter that is no escape, and a backslash-u with too few hex digits
+near="$near x\\dsk_live_x x\\u00sk_live_x x\\dxoxb-x x\\u00xoxb-x"
+near="$near x\\d1//0$Z36 x\\u001//0$Z36 x\\dya29.$Z36 x\\u00ya29.$Z36"
+check "lookalikes after an escape, and without the backslash or percent sign, accepted" 0 - - \
+  "$near nsk_live_x rsk_live_x tsk_test_x 3Dsk_live_x nxoxb-x 3Dxoxp-x n1//0$Z36 3D1//0$Z36 nya29.$Z36 3Dya29.$Z36"
 
 # fail closed: an engine error is a failure, never "no match". grep and sed are the engines.
 printf 'harmless\n' >msg2
@@ -203,7 +232,15 @@ sed -e '/\${TAB}/s/^/# /' "$good_table" >"$tbl"
 grep -q '^# aws-access-key' "$tbl" && ! grep -q '^aws-access-key' "$tbl" \
   && echo "PASS  control: the comments-only seed commented out the pattern lines" \
   || { echo "FAIL  control: the comments-only seed did not comment out the pattern lines"; fail=1; }
-msg_failed "seed: comments-only table (zero patterns)" "holds no patterns" "harmless four"
+msg_failed "seed: comments-only table (every pattern commented out)" "is a comment" "harmless four"
+restore_table
+seed_undone
+
+# The zero-pattern refusal predates the whole-table checks, so this cannot fail against them on either
+# shell. It pins that the refusal is still there.
+# a table that prints nothing at all
+sed -e '/\${TAB}/d' "$good_table" >"$tbl"
+msg_failed "seed: table with no pattern lines (zero patterns)" "holds no patterns" "harmless empty"
 restore_table
 seed_undone
 
@@ -251,8 +288,81 @@ fi
 run_failed "seed: message file that does not exist" "No such file" sh .githooks/commit-msg "$T/no-such.msg"
 seed_undone
 
+# A mktemp shim hands the hook a work directory the seed has prepared, so one of the hook's own
+# temporary files cannot be written, or cannot be read, when the hook gets to it.
+mktemp_shim() { # SHIMDIR SETUP
+  mkdir -p "$1"
+  cat >"$1/mktemp" <<SHIM
+#!/bin/sh
+rm -rf "$T/work" && mkdir "$T/work" && $2 && printf '%s\n' "$T/work"
+SHIM
+  chmod +x "$1/mktemp"
+}
+
+# The loader's own loop: the table file can be written but not read.
+# This one cannot fail on either shell without the count check: `|| return 1` already catches the
+# failed redirect. It pins that.
+mktemp_shim "$T/shims/noread" ": >\"$T/work/patterns\" && chmod 200 \"$T/work/patterns\""
+run_failed "seed: the loader cannot read the table it wrote" "rc=2)" env PATH="$T/shims/noread:$PATH" sh .githooks/commit-msg msgfile
+
+# The pattern loop: the loaded table is lost, whole or in part, between the loader and the loop.
+lose_table() { # COMMAND run on the loaded file
+  { sed 's/^secret_load_table() {$/real_load_table() {/' "$good_table"; printf 'secret_load_table() { real_load_table "$1" && %s; }\n' "$1"; } >"$tbl"
+}
+# bash as sh carries on to the count check; dash stops at the redirect. Both name the file.
+# Only the cut-short seed below can fail on dash: dash refuses a lost file by itself.
+lose_table 'rm "$1"'
+msg_failed "seed: the loaded table is gone before the pattern loop" "patterns: No such file" "token $S_GHP"
+lose_table 'head -n 1 "$1" >"$1.one" && mv "$1.one" "$1"'
+msg_failed "seed: the loaded table is cut short before the pattern loop" "checked 1 of " "token $S_GHP"
+restore_table
+check "control: seed undone, the same message is refused by its pattern" 1 github-token "$S_GHP" "token $S_GHP"
+
+# A damaged table is refused whole. The first three each switch off the AWS pattern.
+CR=$(printf '\r')
+dead_seed() { # NAME PIN SED-SCRIPT
+  sed -e "$3" "$good_table" >"$tbl"
+  cmp -s "$good_table" "$tbl" && { echo "FAIL  control: the seed '$1' changed nothing"; fail=1; }
+  # No space before the secret: a pattern damaged with a leading space would still match after one.
+  msg_failed "seed: $1" "$2" "k=$S_AWS"
+  restore_table
+  check "control: seed undone, the same message is refused by its pattern" 1 aws-access-key "$S_AWS" "k=$S_AWS"
+}
+dead_seed "one pattern commented out" "is a comment" '/^aws-access-key/s/^/# /'
+dead_seed "a trailing space on a pattern line" "ends in whitespace" '/^aws-access-key/s/$/ /'
+dead_seed "a trailing carriage return on a pattern line" "ends in whitespace" "/^aws-access-key/s/\$/$CR/"
+# Whitespace either side of the first TAB. Only the space after it switches the pattern off; the
+# other two are refused as the same kind of damage.
+dead_seed "a space after the TAB on a pattern line" "after the TAB" '/^aws-access-key/s/\${TAB}/& /'
+dead_seed "a space before the TAB on a pattern line" "before the TAB" '/^aws-access-key/s/\${TAB}/ &/'
+dead_seed "a second TAB on a pattern line" "after the TAB" '/^aws-access-key/s/\${TAB}/&&/'
+# A character no reader can see, or a line joined to the next, leaves a pattern that matches nothing.
+NBSP=$(printf '\302\240')
+HT=$(printf '\t')
+dead_seed "a non-breaking space on a pattern line" "outside printable ASCII" "/^aws-access-key/s/\$/$NBSP/"
+dead_seed "a TAB inside a pattern" "outside printable ASCII" "/^aws-access-key/s/AKIA/AK${HT}IA/"
+dead_seed "a trailing backslash joining two pattern lines" "outside printable ASCII" '/^aws-access-key/s/$/\\/'
+# A table with no final newline: a plain read loop skips the last line, so its pattern is never checked.
+no_final_newline() { # OUT
+  { sed 's/^secret_patterns() {$/real_patterns() {/' "$good_table"; echo "secret_patterns() { printf '%s' \"\$(real_patterns)\"; }"; } >"$1"
+  grep -q '^real_patterns() {$' "$1" || { echo "FAIL  control: the no-final-newline seed changed nothing"; fail=1; }
+}
+no_final_newline "$tbl"
+msg_failed "seed: a table with no final newline" "checked " "t $S_OPS"
+restore_table
+check "control: seed undone, the same message is refused by its pattern" 1 ops-service-account-token "$S_OPS" "t $S_OPS"
+inert_seed() { # NAME PIN LINE-to-insert-before-the-first-pattern
+  awk -v line="$3" '/^aws-access-key/ && !d { print line; d = 1 } { print }' "$good_table" >"$tbl"
+  msg_failed "seed: $1" "$2" "harmless inert"
+  restore_table
+  seed_undone
+}
+inert_seed "a blank line in the table" "is blank" ""
+inert_seed "a whitespace-only line in the table" "is blank" "   "
+inert_seed "an indented comment in the table" "starts with whitespace" "  # off"
+
 # every verdict helper call ran: an undefined or misspelt one returns 127 and prints nothing
-verdicts_end 44 || fail=1
+verdicts_end 105 || fail=1
 
 # hook modes: runs even under --no-install-check (git skips a non-executable hook silently)
 sh "$here/check-hook-modes.sh" || fail=1
