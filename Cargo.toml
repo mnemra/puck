@@ -64,7 +64,7 @@ sha2 = "0.11"
 # 3) and the feature lists are unioned — that is why clap keeps `env`, which
 # brain did not ask for and does not mind.
 chrono = { version = "0.4", features = ["serde"] }
-walkdir = "2"
+walkdir = "3"
 # git2 (libgit2 bindings): the git library for `merge-core` (#3514).
 # ⛔ SUPERSEDES `gix` — Peter ruled 2026-09-07, mid-build: "switch to git2,
 # i won't spend a huge amount of time trying to get gix to work." `gix` and
