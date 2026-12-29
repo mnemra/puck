@@ -20,18 +20,25 @@ of a session, are the maintainer's.
 than skipping quietly:**
 - `package` refuses off `main` or on a dirty tree, and refuses when
   `~/work/releases/puck-<version>.zip` already exists.
-- **Everything must be landed FIRST.** `package` bumps the manifest *after* cutting, which
-  leaves the primary dirty on `main`; a dirty primary then blocks `puck merge land`. So
-  the order is: land everything → deploy → commit the bump. Deploying with work still on a
-  branch strands it outside the artifact.
+- `package` refuses unless brain's `dist/` is built from brain's `main` tip
+  (`scripts/brain-source-check`; it also wants the brain checkout's `HEAD` at that tip and its tree
+  clean). The fix is a green `just ci` on `main` in the brain checkout.
+- ⚠ **Brain's `main` changes only by a merged pull request, so pull before that `just ci`:**
+  `git -C ~/work/projects/brain pull --ff-only`, then `just ci` there. `brain-source-check` reads
+  the local `main` only, so **a clone that was never pulled passes and ships the older brain**,
+  silently.
+- **Everything must be landed FIRST:** merged by pull request and pulled into local `main`, which
+  is what `package` builds. `package` bumps the manifest *after* cutting, which leaves the primary
+  dirty on `main`. So the order is: land everything → deploy → land the bump. Deploying with work
+  still on a branch strands it outside the artifact.
 - A red `just ci` is a stop. Deploying an unverified tree is worse than not deploying.
 - A plugin that drops an agent or skill now held in the user-level repository
   deploys only after `just install` has run and `just check` is clean in the user-level
   repository that holds it: deployed first, it is installed nowhere.
 
-⛔ **The bump commit that `package` leaves behind is itself work to land**, and it cannot
+⛔ **The bump that `package` leaves behind is itself work to land**, and it cannot
 be committed on `main`. Make the identical edit on a branch, discard the primary's copy,
-and land it. The tracker holds the open work to have the recipe do this.
+and land it by pull request. The tracker holds the open work to have the recipe do this.
 
 </blockers>
 
@@ -130,9 +137,15 @@ after it loads that version's agents, skills, hooks and binaries from
 `~/work/deploy/puck-<version>/plugin`, activated or not. The rules in `~/.claude/rules` stay on the
 old version until `activate`. So "deployed, not activated" is a mixed state, not a safe hold, and
 `activate` stays a required step. (Checked on earlier Claude Code versions; may have changed.)
-A session already running keeps the version it started with, except the rules: Claude Code reloads them
-from `~/.claude/rules` when a session compacts, so a running session can hold new rules with its old agent
-definition (from the Claude Code docs, not tested here). So run `activate` straight after `deploy`.
+A session already running keeps the version it started with, except the rules in `~/.claude/rules`,
+which it can pick up while running. Expect either:
+
+- at once: running sessions may pick up a change there immediately (reported by another session,
+  not tested here);
+- at compaction: the session reloads them then (from the Claude Code docs, not tested here).
+
+Either way a running session can hold new rules with its old agent definition. So run `activate`
+straight after `deploy`.
 
 `activate` **refuses** unless `installLocation` for `mnemra` in
 `~/.claude/plugins/known_marketplaces.json` resolves to `~/work/deploy`. That one field decides

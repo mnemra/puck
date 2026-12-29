@@ -33,6 +33,8 @@ Every review dispatch passes the Agent tool's `model` parameter from this table 
 | Operational | Bolt | Sonnet (Forge) | Opus |
 | Canon conformance | Charon (the `brief` skill's canon-conformance check) | not Opus | Opus |
 | Canon conformance | Charon (the `brief` skill's canon-conformance check) | Opus | Sonnet |
+| Prose | Prose editor (user-level, where installed) | Opus | Sonnet |
+| Prose | Prose editor (user-level, where installed) | not Opus | Opus |
 
 - **The `puck hook review-model-guard` hook denies a reviewer dispatch with no `model` and an unacknowledged Fable; it proves a model was passed, never that it is the right one.**
 - **The model may not be the author's.** Check the artifact's actual author, not the column, and pick the row whose model is not the author's.
@@ -40,4 +42,4 @@ Every review dispatch passes the Agent tool's `model` parameter from this table 
 - **Alternate the model each re-review round only where two non-author, non-Fable models exist.** Otherwise the rounds stay on one model (Opus-authored docs: Sonnet only; Sonnet-authored code: Opus only).
 - **Haiku is not used for review.**
 
-A reviewer on its author's model shares the author's blind spots, so same-model rounds find one defect class a variant at a time. The table is a judgement, not a measurement. Roster rows it does not name (the prose editor, Sage, Pixel, Forge / Rune) carry no model override.
+A reviewer on its author's model shares the author's blind spots, so same-model rounds find one defect class a variant at a time. The table is a judgement, not a measurement. Roster rows it does not name (Sage, Pixel, Forge / Rune) carry no model override.
