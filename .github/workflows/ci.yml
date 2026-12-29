@@ -62,7 +62,21 @@ jobs:
   # not run and pass. Not part of `just ci`: `ci-rust` on macOS covers them there.
   case-insensitive:
     name: case-insensitive (macos)
-    runs-on: macos-latest
+    # A pull request from a branch of this repository runs on GitHub's larger
+    # Apple-silicon Mac, which is billed by the minute. Everything else stays on
+    # the free one: a push to `main`, a pull request from a fork, and a pull
+    # request opened by Dependabot, whoever later reopens or updates it (hence
+    # the pull request's author, not `github.actor`).
+    #
+    # This picks a machine; it does not protect the bill. A fork PR runs its own
+    # copy of this file and can name any label. The fork approval setting and the
+    # organisation's Actions budget are what bound that.
+    #
+    # Choose with `runs-on`, never an `if:` on this job: a skipped job counts as
+    # a pass for a required check.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && 'macos-26-xlarge' || 'macos-latest' }}
+    # Bounds a hung run, which would otherwise bill until the 360-minute default.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1

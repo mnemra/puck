@@ -2,7 +2,7 @@
 
 Home of Puck's harness tooling: a Claude Code plugin and the `puck` binary it runs. A CLI folds in
 as a `puck` subcommand (D16) rather than shipping as a standalone binary. Run `puck --help` for what
-has landed. The repository is published at `github.com/prmanahan/puck`.
+has landed. The repository is published at `github.com/mnemra/puck`.
 
 Sections marked **maintainer's machine** depend on tools and paths only the maintainer has. A
 contributor, or an agent working for one, does not follow them.
