@@ -1,7 +1,7 @@
 {
   "name": "puck",
   "displayName": "Puck",
-  "version": "0.7.57",
+  "version": "0.7.59",
   "description": "Puck's harness — the puck and brain CLIs, plus the orchestration and review agents and the skills that run on them.",
   "author": {
     "name": "Peter Manahan"
