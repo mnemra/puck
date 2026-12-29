@@ -23,8 +23,8 @@ answer. ⛔ The local trunk is never the target of anything that **creates a com
 holds.
 
 Take `<remote>` and `<owner/repo>` from the refusal message and pass `-R <owner/repo>` to **every** `gh`
-call — a bare `gh repo view` resolves from the caller's cwd and answers about the repo you are sitting
-in. Prove the remote answers before relying on it:
+call (step 5 spells it `--repo`) — a bare `gh repo view` resolves from the caller's cwd and answers about
+the repo you are sitting in. Prove the remote answers before relying on it:
 
 ```bash
 GIT_SSH_COMMAND='ssh -o ConnectTimeout=5 -o BatchMode=yes' git -C <repo> ls-remote --exit-code <remote> HEAD
@@ -100,17 +100,66 @@ later commit is a follow-up, not WIP; the force-push is separately gated and ser
 **4. Push and PR.**
 
 ```bash
+gh pr list -R <owner/repo> --head <branch> --state open --json url,baseRefName,author   # look before pushing
 git -C <repo> push -u <remote> <branch>               # plain; a non-ff rejection is STOP-and-look, never --force
-gh pr view <branch> -R <owner/repo> --json url,state  # reuse an existing PR
-gh pr create -R <owner/repo> --base <base> --head <branch> --title "<subject>" --body-file <file>
+git -C <repo> rev-parse <branch>                      # the head SHA step 5 pins; print it, do not capture it
+gh pr create -R <owner/repo> --base <base> --head <branch> --title "<subject>" --body-file <file>   # none open
 ```
+
+An open PR is reused, and the create skipped, if it targets `<base>` and is this session's own; any other
+open one is a STOP. Merged or closed PRs on the branch do not count.
 
 PUBLIC repo → the body is the change description only: no promo line, no session URL.
 
 **5. Land, then make the mirror true.**
 
+Wait until every required check has passed:
+
 ```bash
-gh pr merge <PR#> -R <owner/repo> --rebase --match-head-commit <sha>    # refuses if the head moved; --auto where checks gate it
+gh pr checks <branch> --repo <owner/repo> --watch --required
+```
+
+Merge only after it exits 0 and lists every required check as passed. `gh` reports no checks both before they
+register and when none exist, so never decide from that message. Take what is required from the rulesets
+read in step 1 (none: drop `--required`), and wait for nothing only where the repository has no workflow or
+other CI configuration; otherwise run it again. Then merge, as the only command in its Bash call, with
+`<sha>` written out as printed (the merge fails if the head moved):
+
+```bash
+gh pr merge <branch> --repo <owner/repo> --match-head-commit <sha> --rebase
+```
+
+⛔ **Keep that form: an auto-mode permission rule may clear a merge only when all of it is visible.** A
+plain branch name (no PR number, no `owner:branch`), `--repo` naming the session's own repository, the
+pinned SHA, no `--auto`, `--admin` or `GH_REPO`, and in the same transcript both the SHA and the push or
+`gh pr create` of that branch. Run steps 4 and 5 in one stretch, because compaction can drop the earlier
+calls. A PR someone else opened (Dependabot's, say) never qualifies. On a permission refusal, quote its
+reason to the maintainer and ask them to name the merge; never reach it by another route.
+
+**Blocked by branch policy** (`gh` suggests `--auto` or `--admin`; use neither): read
+`gh pr view <branch> -R <owner/repo> --json mergeStateStatus`. A required check not yet passed: wait on it.
+`UNKNOWN`: read again. `BEHIND`, as when another PR merged first: update the branch by merging `<base>` in,
+which rebase-merge leaves out of the trunk. Never `--rebase`, which rewrites the pushed branch.
+
+```bash
+gh pr update-branch <branch> --repo <owner/repo>
+git -C <repo> fetch <remote> --prune
+git -C <repo> rev-parse '<remote>/<branch>^1' '<remote>/<branch>^2' '<remote>/<branch>'   # pinned SHA, base commit, new <sha>
+git -C <repo> merge-base --is-ancestor '<remote>/<branch>^2' <remote>/<base>              # must exit 0
+```
+
+`update-branch` failing or refused, a first line that is not the pinned SHA, no second parent, or a second
+parent not on `<remote>/<base>`: STOP before the fast-forward. Otherwise:
+
+```bash
+git -C <worktree> merge --ff-only <remote>/<branch>
+```
+
+Then repeat this step from the checks. A conflict, or any other block (a required review, say): STOP.
+
+Then make the mirror true:
+
+```bash
 git -C <repo> fetch <remote> --prune
 git -C <repo> checkout <base>
 git -C <repo> merge --ff-only <remote>/<base>
@@ -125,7 +174,7 @@ with the local trunk *ahead* of the remote it prints `Already up to date.` and e
 reconciling. `reset --hard <remote>/<base>` is the recovery once that is understood, never the routine,
 and `pull --rebase` converts the divergence into a permanent one. Rebase-and-merge lands new SHAs with
 identical trees — expected, and the reason the trunk is assigned rather than advanced. CI red on the open
-PR: fix in a **new commit on top** and push plain; do not fold it back.
+PR: fix in a **new commit on top**, push plain and print the new SHA (step 4); do not fold it back.
 
 **6. Teardown — only when the work is closed, and by hand.** `delete-branch` refuses CASE 2. Ancestry
 is the wrong test after a forge rebase, so the predicate is patch-equivalence:
@@ -147,7 +196,8 @@ answered what `-d` asks. ⚠ Run each `git worktree` command as the sole content
 
 **STOP and hand back** on: the gate red; a `scratch/` path in the history of a branch landing as-is;
 rebase-merge not in the effective set, or a 403 reading rulesets; the mirror identity check failing; the
-delete predicate refusing (a `+` count, or `git cherry` non-zero); `worktree remove` refusing; a push
+delete predicate refusing (a `+` count, or `git cherry` non-zero); `worktree remove` refusing; a STOP in
+step 4 or 5 on an existing PR or a blocked merge; a push
 rejected non-fast-forward, or any `Bypassed rule violations` / `protected branch hook declined` /
 `rule violation` line — hard stop, never bypass; SSH `communication with agent failed` — surface it, do
 not switch transports.
