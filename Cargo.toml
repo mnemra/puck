@@ -52,7 +52,7 @@ toml = "0.8"
 # was read in 0.13.0's source, so a bump is a re-read of R11's cited lines, not
 # a routine update. `default-features = false` drops `encoding_rs`. Green tier
 # (MIT OR Apache-2.0). Referenced from `libs/canon-record-check-core` ONLY.
-yaml-rust2 = { version = "=0.13.0", default-features = false }
+yaml-rust2 = { version = "=0.13.2", default-features = false }
 # sha2: sha256 digests (`puck retro`, hook markers, upstream-core's delta hash). Green
 # tier (MIT OR Apache-2.0), auto-proceed per the licence
 # tiers in the `dev-loop` skill.
